@@ -529,7 +529,7 @@ function VoiceVmOverlay(props: any) {
             disabled: busy,
             style: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255, 255, 255, 0.12)', borderColor: 'rgba(255, 255, 255, 0.24)', borderWidth: 1 },
           },
-          playing ? pauseIcon() : playIcon(),
+          isPlaying ? pauseIcon() : playIcon(),
         ),
         React.createElement(
           RN.View,
