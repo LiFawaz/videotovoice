@@ -22,7 +22,7 @@ jobs:
           java-version: 25
       - name: Build all plugins (including Kotlin .jar)
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ secrets.READ_PACKAGES_TOKEN }}
         run: ./gradlew --no-daemon packageAllPlugins
       - name: Upload built plugin zip
         uses: actions/upload-artifact@v4
