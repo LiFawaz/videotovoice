@@ -407,9 +407,10 @@ function VoiceVmOverlay(props: any) {
     shape({ position: 'absolute', width: 14, height: 2, borderRadius: 1, backgroundColor: '#ffffff', transform: [{ rotate: '-45deg' }] }),
   )
   const sendIcon = () => shape({ width: 10, height: 10, borderTopWidth: 2.5, borderRightWidth: 2.5, borderColor: '#ffffff', transform: [{ rotate: '45deg' }], marginRight: 3 })
-  const videoIcon = () => React.createElement(RN.View, { style: { flexDirection: 'row', alignItems: 'center' } },
-    shape({ width: 14, height: 10, borderRadius: 2, borderWidth: 1.6, borderColor: '#ffffff' }),
-    shape({ width: 0, height: 0, borderTopWidth: 3, borderBottomWidth: 3, borderLeftWidth: 4, borderTopColor: 'transparent', borderBottomColor: 'transparent', borderLeftColor: '#ffffff', marginLeft: 2 }),
+  const videoIcon = () => React.createElement(
+    RN.View,
+    { style: { width: 18, height: 13, borderRadius: 3.5, borderWidth: 1.6, borderColor: '#ffffff', alignItems: 'center', justifyContent: 'center' } },
+    shape({ width: 0, height: 0, borderTopWidth: 3.5, borderBottomWidth: 3.5, borderLeftWidth: 6, borderTopColor: 'transparent', borderBottomColor: 'transparent', borderLeftColor: '#ffffff', marginLeft: 1 }),
   )
   const micIcon = () => React.createElement(RN.View, { style: { alignItems: 'center', justifyContent: 'center', width: 16, height: 18 } },
     shape({ width: 8, height: 12, borderRadius: 4, borderWidth: 1.6, borderColor: '#ffffff' }),
@@ -589,10 +590,7 @@ function wrapWithChatButton(tree: any, React: any, RN: any, storage: any) {
     const showButton = getSettings(storage).showChatButton !== false && !!Pressable && !!Text
 
     const iconEl = VideoIconComp
-      ? React.createElement(VideoIconComp, {
-          size: 'sm',
-          style: { width: 18, height: 18, tintColor: '#ffffff' },
-        })
+      ? React.createElement(VideoIconComp, { size: 'md', color: 'interactive-normal', style: { width: 22, height: 22, tintColor: '#b5bac1' } })
       : null
 
     const btn = showButton ? React.createElement(
@@ -703,8 +701,8 @@ export default plugin({
     const { after } = valenced.patcher
 
     try {
-      const lookupIcon = valenced.discord?.utils?.lookupGeneratedIconComponent
-      if (lookupIcon) VideoIconComp = lookupIcon('VideoIcon') || lookupIcon('FilmIcon')
+      const lookupGeneratedIconComponent = valenced.discord?.utils?.lookupGeneratedIconComponent
+      VideoIconComp = valenced.discord?.utils?.lookupGeneratedIconComponent?.('VideoIcon') || lookupGeneratedIconComponent?.('FilmIcon')
     } catch {}
     cleanup(getModules(withProps('getVoiceChannelId', 'getChannelId'), (m: any) => { SelectedChannelStore = m }, { max: 1 }))
     cleanup(getModules(withProps('get', 'post', 'patch', 'del'), (m: any) => { RestAPI = m }, { max: 1 }))
