@@ -848,26 +848,45 @@ function VoiceVmOverlay() {
   )
 }
 
-function extractChannelIdFromTree(node: any, depth = 0): string {
-  if (!node || typeof node !== 'object' || depth > 5) return ''
-  const p = node.props
-  if (p?.channel?.id) return String(p.channel.id)
-  if (p?.channelId) return String(p.channelId)
-  if (Array.isArray(p?.children)) {
-    for (const child of p.children) {
-      const found = extractChannelIdFromTree(child, depth + 1)
-      if (found) return found
+function extractChannelIdFromTreeOrFiber(node: any): string {
+  const walkDown = (current: any, depth = 0): string => {
+    if (!current || typeof current !== 'object' || depth > 6) return ''
+    const p = current.props
+    const cid = p?.channelId ?? p?.channel?.id
+    if (cid != null && /^\\d{17,21}$/.test(String(cid))) return String(cid)
+    if (Array.isArray(p?.children)) {
+      for (const child of p.children) {
+        const found = walkDown(child, depth + 1)
+        if (found) return found
+      }
+    } else if (p?.children) {
+      return walkDown(p.children, depth + 1)
     }
-  } else if (p?.children) {
-    return extractChannelIdFromTree(p.children, depth + 1)
+    return ''
+  }
+
+  const downward = walkDown(node)
+  if (downward) return downward
+
+  let fiber = node?._owner
+  let steps = 0
+  while (fiber && steps < 40) {
+    const candidates = [fiber.pendingProps, fiber.memoizedProps, fiber.stateNode?.props]
+    for (const p of candidates) {
+      if (!p || typeof p !== 'object') continue
+      const cid = p.channelId ?? p.channel?.id ?? p.threadId ?? p.chatChannelId
+      if (typeof cid === 'string' && /^\\d{17,21}$/.test(cid)) return cid
+    }
+    fiber = fiber.return
+    steps++
   }
   return ''
 }
 
 function wrapWithChatButton(tree: any, React: any, RN: any, storage: any) {
   try {
-    const foundCh = extractChannelIdFromTree(tree)
-    if (foundCh) renderedChannelId = foundCh
+    const detectedChannelId = extractChannelIdFromTreeOrFiber(tree)
+    if (detectedChannelId) renderedChannelId = detectedChannelId
     if (!getSettings(storage).showChatButton) return tree
     const Pressable = RN.Pressable || RN.TouchableOpacity
     const { View, Text } = RN
@@ -888,7 +907,7 @@ function wrapWithChatButton(tree: any, React: any, RN: any, storage: any) {
         hitSlop: { top: 8, bottom: 8, left: 6, right: 6 },
         accessibilityLabel: 'Send Video Voice Message',
         onPress: () => {
-          if (openChooserFn) openChooserFn()
+          if (openChooserFn) openChooserFn(detectedChannelId || getCurrentChannelId())
           else showToast('WAIT', 'Open a chat channel first')
         },
         style: {
@@ -1022,21 +1041,21 @@ export default plugin({
     cleanup(getModules(withProps('getPendingReply'), (m: any) => { PendingReplyStore = m }, { max: 1 }))
     cleanup(getModules(withProps('dispatch', 'subscribe', 'register'), (m: any) => {
       FluxDispatcher = m
-      const onCh = (ev: any) => {
-        if (ev?.channelId) lastSeenChannelId = String(ev.channelId)
-      }
-      const onChannelSelect = (ev: any) => {
-        renderedChannelId = ''
-        if (ev?.channelId) lastSeenChannelId = String(ev.channelId)
+      const onCh = (action: any) => {
+        const channelId = String(action?.channelId || '')
+        if (/^\\d{17,21}$/.test(channelId)) lastSeenChannelId = channelId
+        if (action?.type === 'CHANNEL_SELECT') renderedChannelId = ''
       }
       try {
-        m.subscribe('CHANNEL_SELECT', onChannelSelect)
         m.subscribe('LOAD_MESSAGES_SUCCESS', onCh)
+        m.subscribe('CHANNEL_SELECT', onCh)
         m.subscribe('VOICE_CHANNEL_SELECT', onCh)
+        m.subscribe('ACK_MESSAGES', onCh)
         cleanup(() => {
-          try { m.unsubscribe('CHANNEL_SELECT', onChannelSelect) } catch {}
           try { m.unsubscribe('LOAD_MESSAGES_SUCCESS', onCh) } catch {}
+          try { m.unsubscribe('CHANNEL_SELECT', onCh) } catch {}
           try { m.unsubscribe('VOICE_CHANNEL_SELECT', onCh) } catch {}
+          try { m.unsubscribe('ACK_MESSAGES', onCh) } catch {}
         })
       } catch {}
     }, { max: 1 }))
