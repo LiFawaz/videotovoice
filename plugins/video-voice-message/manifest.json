@@ -2,10 +2,10 @@
     "format": 1,
     "id": "com.lifawaz.videovoicemessage",
     "name": "Video Voice Message",
-    "description": "Converts any video to real OGG/Opus audio natively on Android and sends it as a real Discord voice message for everyone.",
+    "description": "Converts any video or audio file to real OGG/Opus natively on Android with liquid-glass preview and sends it as a real Discord voice message.",
     "author": "Li Fawaz",
     "icon": "MicrophoneIcon",
-    "version": "2.2.6",
+    "version": "2.2.7",
     "dependencies": {
         "valenced.api": {
             "version": ">=1 <2"
