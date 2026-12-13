@@ -28,6 +28,7 @@ let registeredCommandIds: string[] = []
 let rightActionsHooked = false
 let isBusy = false
 let openChooserFn: ((channelId?: string) => void) | null = null
+let lastSeenChannelId = ''
 
 function showToast(keySuffix: string, text: string) {
   setTimeout(() => {
@@ -50,6 +51,7 @@ function getCurrentChannelId(override?: string): string {
     SelectedChannelStore?.getChannelId?.() ||
     SelectedChannelStore?.getCurrentlySelectedChannelId?.() ||
     SelectedChannelStore?.getLastSelectedChannelId?.() ||
+    lastSeenChannelId ||
     ''
   )
 }
@@ -334,12 +336,7 @@ function VoiceVmOverlay() {
         showToast('BUSY', 'Already converting...')
         return
       }
-      const chId = getCurrentChannelId(chOverride)
-      if (!chId) {
-        showToast('NOCH', 'Open a channel first')
-        return
-      }
-      setTargetChannelId(chId)
+      setTargetChannelId(getCurrentChannelId(chOverride))
       setChooserVisible(true)
     }
     return () => {
@@ -403,6 +400,7 @@ function VoiceVmOverlay() {
       }
 
       if (getSettings(activeStorage).confirmSend === false) {
+        if (!chId) throw new Error('Open a chat channel first')
         await uploadAndSendVoiceMessage(nextPreview, chId)
         showToast('SENT', 'Voice message sent!')
       } else {
@@ -502,9 +500,10 @@ function VoiceVmOverlay() {
     if (!previewData || isBusy) return
     const snap = previewData
     const chId = targetChannelId || getCurrentChannelId()
-    await resetAll()
     isBusy = true
     try {
+      if (!chId) throw new Error('Open a chat channel first')
+      await resetAll()
       await uploadAndSendVoiceMessage(snap, chId)
       showToast('SENT', 'Voice message sent!')
     } catch (err: any) {
@@ -898,11 +897,27 @@ export default plugin({
       if (lookupIcon) VideoIconComp = lookupIcon('VideoIcon') || lookupIcon('FilmIcon') || lookupIcon('MicrophoneIcon')
     } catch {}
 
-    cleanup(getModules(withProps('getCurrentlySelectedChannelId', 'getChannelId'), (m: any) => { SelectedChannelStore = m }, { max: 1 }))
-    cleanup(getModules(withProps('getLastSelectedChannelId', 'getChannelId'), (m: any) => { if (!SelectedChannelStore) SelectedChannelStore = m }, { max: 1 }))
+    cleanup(getModules(withProps('getChannelId'), (m: any) => {
+      if (typeof m?.getCurrentlySelectedChannelId === 'function' || typeof m?.getLastSelectedChannelId === 'function') {
+        SelectedChannelStore = m
+      }
+    }))
     cleanup(getModules(withProps('get', 'post', 'patch', 'del'), (m: any) => { RestAPI = m }, { max: 1 }))
     cleanup(getModules(withProps('getPendingReply'), (m: any) => { PendingReplyStore = m }, { max: 1 }))
-    cleanup(getModules(withProps('dispatch', 'subscribe'), (m: any) => { FluxDispatcher = m }, { max: 1 }))
+    cleanup(getModules(withProps('dispatch', 'subscribe', 'register'), (m: any) => {
+      FluxDispatcher = m
+      const onCh = (ev: any) => {
+        if (ev?.channelId) lastSeenChannelId = String(ev.channelId)
+      }
+      try {
+        m.subscribe('CHANNEL_SELECT', onCh)
+        m.subscribe('LOAD_MESSAGES_SUCCESS', onCh)
+        cleanup(() => {
+          try { m.unsubscribe('CHANNEL_SELECT', onCh) } catch {}
+          try { m.unsubscribe('LOAD_MESSAGES_SUCCESS', onCh) } catch {}
+        })
+      } catch {}
+    }, { max: 1 }))
 
     FileModule = valenced.discord?.native?.FileModule || RN?.NativeModules?.DCDFileManager || RN?.NativeModules?.FileModule || null
     if (!FileModule) cleanup(getModules(withProps('getSize', 'readFile'), (m: any) => { FileModule = m }, { max: 1 }))
