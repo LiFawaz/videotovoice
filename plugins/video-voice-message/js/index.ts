@@ -34,79 +34,45 @@ let isBusy = false
 let openChooserFn: ((channelId?: string) => void) | null = null
 let lastSeenChannelId = ''
 let renderedChannelId = ''
-let lastRenderedChatChannelId: string | null = null
-let lastRenderedChatChannelAt = 0
-let findByNameFn: any = null
+let lastChatChannelId: string | null = null;
+let lastChatChannelAt = 0;
 const patches: Array<() => void> = []
 let showErrorModalFn: ((msg: string) => void) | null = null
 
-const firstArg = (fnArgs: any[]) => (Array.isArray(fnArgs[0]) ? fnArgs[0][0] : fnArgs[0])
-const recordChatChannel = (cid: unknown) => {
-  if (typeof cid === 'string' && /^\d{17,21}$/.test(cid)) {
-    lastRenderedChatChannelId = cid
-    lastRenderedChatChannelAt = Date.now()
+function isSnowflake(v: unknown): v is string {
+  return typeof v === 'string' && /^\d{17,21}$/.test(v);
+}
+
+function recordChatChannel(cid: unknown) {
+  if (isSnowflake(cid)) {
+    lastChatChannelId = cid;
+    lastChatChannelAt = Date.now();
   }
 }
 
-function extractChannelIdFromProps(obj: any, depth = 0): string | null {
-  if (!obj || typeof obj !== 'object' || depth > 3) return null
-  const directValues = [
-    obj.channelId,
-    obj.channel?.id,
-    obj.threadId,
-    obj.chatChannelId,
-    obj.selectedChannelId,
-    obj.route?.params?.channelId,
-    obj.params?.channelId,
-  ]
-  for (const value of directValues) {
-    if (typeof value === 'string' && /^\d{17,21}$/.test(value)) return value
-  }
-  const skippedKeys = new Set(['children', '_owner', 'ref', 'style', 'theme', 'navigation'])
-  for (const key of Object.keys(obj)) {
-    if (skippedKeys.has(key)) continue
-    const found = extractChannelIdFromProps(obj[key], depth + 1)
-    if (found) return found
-  }
-  return null
+function firstArg(fnArgs: any[]) {
+  return Array.isArray(fnArgs[0]) ? fnArgs[0][0] : fnArgs[0];
 }
 
-function hookChatChannelProps(componentNames: string[]) {
-  const findByName = findByNameFn
-  if (typeof findByName !== 'function') return
-  for (const name of componentNames) {
-    try {
-      const mod = findByName(name, false)
-      let patchTarget: any = null
-      let patchMethod = ''
-      if (typeof mod?.type === 'function') {
-        patchTarget = mod
-        patchMethod = 'type'
-      } else if (typeof mod?.type?.type === 'function') {
-        patchTarget = mod.type
-        patchMethod = 'type'
-      } else if (typeof mod?.type?.render === 'function') {
-        patchTarget = mod.type
-        patchMethod = 'render'
-      } else if (typeof mod?.default === 'function') {
-        patchTarget = mod
-        patchMethod = 'default'
-      } else if (typeof mod?.default?.type === 'function') {
-        patchTarget = mod.default
-        patchMethod = 'type'
-      } else if (typeof mod?.default?.render === 'function') {
-        patchTarget = mod.default
-        patchMethod = 'render'
-      }
-      if (!patchTarget) continue
-      const unpatch = valenced.patcher.before(patchTarget, patchMethod, (...fnArgs: any[]) => {
-        try {
-          recordChatChannel(extractChannelIdFromProps(firstArg(fnArgs)))
-        } catch {}
-      })
-      if (typeof unpatch === 'function') patches.push(unpatch)
-    } catch {}
+function extractChannelIdDeep(obj: any, depth = 0): string | null {
+  if (!obj || typeof obj !== 'object' || depth > 4) return null;
+  const direct =
+    obj.channelId ??
+    obj.channel?.id ??
+    obj.threadId ??
+    obj.chatChannelId ??
+    obj.selectedChannelId ??
+    obj.route?.params?.channelId ??
+    obj.params?.channelId;
+  if (isSnowflake(direct)) return direct;
+  if (depth >= 4) return null;
+  const skip = new Set(['children', '_owner', 'ref', 'style', 'theme', 'navigation']);
+  for (const k of Object.keys(obj)) {
+    if (skip.has(k)) continue;
+    const found = extractChannelIdDeep(obj[k], depth + 1);
+    if (found) return found;
   }
+  return null;
 }
 
 function showToast(keySuffix: string, text: string) {
@@ -439,12 +405,10 @@ function VoiceVmOverlay() {
   React.useEffect(() => {
     showErrorModalFn = (msg: string) => setErrorMsg(String(msg || ''))
     openChooserFn = (explicitChannelId?: string | null) => {
-      const isValidSnowflake = (value: any): value is string =>
-        typeof value === 'string' && /^\d{17,21}$/.test(value)
-      const chId = isValidSnowflake(explicitChannelId)
+      const chId = isSnowflake(explicitChannelId)
         ? explicitChannelId
-        : isValidSnowflake(lastRenderedChatChannelId) && Date.now() - lastRenderedChatChannelAt < 60000
-          ? lastRenderedChatChannelId
+        : isSnowflake(lastChatChannelId) && Date.now() - lastChatChannelAt < 60000
+          ? lastChatChannelId
           : getActiveChannelId()
       const permErr = checkVoiceMessagePermission(chId)
       if (permErr) {
@@ -1100,40 +1064,52 @@ export default plugin({
     const { cleanup, jsonStorage } = ctx
     activeStorage = jsonStorage
     const { getModules, filters } = valenced.modules.finders
-    const findByProps = valenced.modules?.finders?.findByProps
     const { withProps, createFilterGenerator } = filters
-    const { after } = valenced.patcher
-    findByNameFn = valenced.modules?.finders?.findByName || null
+    const { before, after } = valenced.patcher
     const React = valenced.react.React
     const RN = valenced.react.ReactNative
 
-    hookChatChannelProps([
-      'ChatInputRightActions',
-      'ChatInputSendButton',
-      'ChatInput',
-      'ChatInputConnected',
-      'ChatInputBar',
-      'ChatInputWrapper',
-      'ChatInputContainer',
-      'ChatInputActions',
-      'ChatInputView',
-      'ChatInputArea',
-      'ChannelTextArea',
-      'MessageInput',
-      'Chat',
-      'ChannelChat',
-      'ChannelChatView',
-      'ChatScreen',
-      'ChatView',
-      'Messages',
-      'MessagesConnected',
-      'VoiceChannelChat',
-      'VoiceChannelChatDrawer',
-      'VoiceChannelChatModal',
-      'VoiceChannelChatView',
-      'TextInVoiceChat',
-      'CallChat',
-    ])
+    const CHAT_COMP_NAMES = new Set([
+      'ChatInputRightActions', 'ChatInputSendButton', 'ChatInput', 'ChatInputConnected',
+      'ChatInputBar', 'ChatInputWrapper', 'ChatInputContainer', 'ChatInputActions',
+      'ChatInputView', 'ChatInputArea', 'ChannelTextArea', 'MessageInput',
+      'Chat', 'ChannelChat', 'ChannelChatView', 'ChatScreen', 'ChatView',
+      'Messages', 'MessagesConnected', 'VoiceChannelChat', 'VoiceChannelChatDrawer',
+      'VoiceChannelChatModal', 'VoiceChannelChatView', 'TextInVoiceChat', 'CallChat'
+    ]);
+
+    if (typeof createFilterGenerator === 'function') {
+      const withAnyChatComp = createFilterGenerator(
+        (_args: any[], _id: any, exports: any) => {
+          if (!exports || (typeof exports !== 'object' && typeof exports !== 'function')) return false;
+          const n =
+            exports?.displayName || exports?.name ||
+            exports?.type?.displayName || exports?.type?.name ||
+            exports?.render?.displayName || exports?.render?.name ||
+            exports?.default?.displayName || exports?.default?.name ||
+            exports?.default?.type?.displayName || exports?.default?.type?.name;
+          return typeof n === 'string' && CHAT_COMP_NAMES.has(n);
+        },
+        () => 'anyChatComp'
+      );
+      cleanup(getModules(withAnyChatComp(), (mod: any) => {
+        const targets: Array<[any, string]> = [];
+        if (typeof mod?.type === 'function') targets.push([mod, 'type']);
+        else if (typeof mod?.type?.type === 'function') targets.push([mod.type, 'type']);
+        else if (typeof mod?.type?.render === 'function') targets.push([mod.type, 'render']);
+        if (typeof mod?.default === 'function') targets.push([mod, 'default']);
+        else if (typeof mod?.default?.type === 'function') targets.push([mod.default, 'type']);
+        else if (typeof mod?.default?.render === 'function') targets.push([mod.default, 'render']);
+        for (const [obj, key] of targets) {
+          cleanup(before(obj, key, (...fnArgs: any[]) => {
+            try {
+              const props = firstArg(fnArgs);
+              recordChatChannel(extractChannelIdDeep(props));
+            } catch {}
+          }));
+        }
+      }));
+    }
 
     try {
       const lookupIcon = valenced.discord?.utils?.lookupGeneratedIconComponent
@@ -1149,59 +1125,59 @@ export default plugin({
     cleanup(getModules(withProps('can', 'computePermissions'), (m: any) => { PermissionStore = m }, { max: 1 }))
     cleanup(getModules(withProps('SEND_VOICE_MESSAGES', 'SEND_MESSAGES'), (m: any) => { DiscordPermissions = m }, { max: 1 }))
     cleanup(getModules(withProps('get', 'post', 'patch', 'del'), (m: any) => { RestAPI = m }, { max: 1 }))
-    const pendingReplyStore = typeof findByProps === 'function' ? findByProps('getPendingReply') : null
-    PendingReplyStore = pendingReplyStore
-
-    const messageStore = typeof findByProps === 'function' ? findByProps('getMessages', 'getMessage') : null
-    if (typeof messageStore?.getMessages === 'function') {
-      const unpatchMessages = valenced.patcher.before(messageStore, 'getMessages', (...fnArgs: any[]) => {
-        recordChatChannel(firstArg(fnArgs))
-      })
-      if (typeof unpatchMessages === 'function') patches.push(unpatchMessages)
-    }
-
-    cleanup(getModules(withProps('dispatch', 'subscribe', 'register'), (m: any) => {
-      FluxDispatcher = m
-      const trackedActionTypes = new Set([
-        'CHANNEL_SELECT',
-        'VOICE_CHANNEL_SELECT',
-        'CHANNEL_PRELOAD',
-        'LOAD_MESSAGES',
-        'LOAD_MESSAGES_SUCCESS',
-        'ACK_MESSAGES',
-        'CHANNEL_FOCUS',
-        'DRAFT_CHANGE',
-        'CHAT_INPUT_SET_EDITING',
-        'NAVIGATION_SET_STATE',
-      ])
-      const unpatchDispatch = valenced.patcher.before(m, 'dispatch', (...fnArgs: any[]) => {
-        const action = firstArg(fnArgs)
-        if (!trackedActionTypes.has(action?.type)) return
-        const channelId = action.channelId ?? action.route?.params?.channelId ?? action.params?.channelId
-        recordChatChannel(channelId)
-      })
-      if (typeof unpatchDispatch === 'function') patches.push(unpatchDispatch)
-      const onCh = (action: any) => {
-        const channelId = String(action?.channelId || '')
-        if (/^\d{17,21}$/.test(channelId)) lastSeenChannelId = channelId
-      }
-      const onChannelSelect = (action: any) => {
-        renderedChannelId = ''
-        onCh(action)
-      }
-      try {
-        m.subscribe('LOAD_MESSAGES_SUCCESS', onCh)
-        m.subscribe('CHANNEL_SELECT', onChannelSelect)
-        m.subscribe('VOICE_CHANNEL_SELECT', onCh)
-        m.subscribe('ACK_MESSAGES', onCh)
-        cleanup(() => {
-          try { m.unsubscribe('LOAD_MESSAGES_SUCCESS', onCh) } catch {}
-          try { m.unsubscribe('CHANNEL_SELECT', onChannelSelect) } catch {}
-          try { m.unsubscribe('VOICE_CHANNEL_SELECT', onCh) } catch {}
-          try { m.unsubscribe('ACK_MESSAGES', onCh) } catch {}
-        })
-      } catch {}
+    cleanup(getModules(withProps('getPendingReply'), (store: any) => {
+      PendingReplyStore = store
     }, { max: 1 }))
+
+    cleanup(getModules(withProps('getMessages', 'getMessage'), (store: any) => {
+      if (typeof store?.getMessages === 'function') {
+        cleanup(before(store, 'getMessages', (...fnArgs: any[]) => {
+          try {
+            recordChatChannel(firstArg(fnArgs));
+          } catch {}
+        }));
+      }
+    }, { max: 1 }));
+
+    const NAV_ACTIONS = new Set([
+      'CHANNEL_SELECT', 'VOICE_CHANNEL_SELECT', 'CHANNEL_PRELOAD',
+      'LOAD_MESSAGES', 'LOAD_MESSAGES_SUCCESS', 'ACK_MESSAGES',
+      'CHANNEL_FOCUS', 'DRAFT_CHANGE', 'CHAT_INPUT_SET_EDITING', 'NAVIGATION_SET_STATE'
+    ]);
+
+    cleanup(getModules(withProps('dispatch', 'subscribe'), (disp: any) => {
+      if (typeof disp?.dispatch === 'function') {
+        cleanup(before(disp, 'dispatch', (...fnArgs: any[]) => {
+          try {
+            const action = firstArg(fnArgs);
+            if (action && NAV_ACTIONS.has(action.type)) {
+              recordChatChannel(action.channelId ?? action.route?.params?.channelId ?? action.params?.channelId);
+            }
+          } catch {}
+        }));
+        FluxDispatcher = disp
+        const onCh = (action: any) => {
+          const channelId = String(action?.channelId || '')
+          if (isSnowflake(channelId)) lastSeenChannelId = channelId
+        }
+        const onChannelSelect = (action: any) => {
+          renderedChannelId = ''
+          onCh(action)
+        }
+        try {
+          disp.subscribe('LOAD_MESSAGES_SUCCESS', onCh)
+          disp.subscribe('CHANNEL_SELECT', onChannelSelect)
+          disp.subscribe('VOICE_CHANNEL_SELECT', onCh)
+          disp.subscribe('ACK_MESSAGES', onCh)
+          cleanup(() => {
+            try { disp.unsubscribe('LOAD_MESSAGES_SUCCESS', onCh) } catch {}
+            try { disp.unsubscribe('CHANNEL_SELECT', onChannelSelect) } catch {}
+            try { disp.unsubscribe('VOICE_CHANNEL_SELECT', onCh) } catch {}
+            try { disp.unsubscribe('ACK_MESSAGES', onCh) } catch {}
+          })
+        } catch {}
+      }
+    }, { max: 1 }));
 
     FileModule = valenced.discord?.native?.FileModule || RN?.NativeModules?.DCDFileManager || RN?.NativeModules?.FileModule || null
     if (!FileModule) cleanup(getModules(withProps('getSize', 'readFile'), (m: any) => { FileModule = m }, { max: 1 }))
@@ -1243,9 +1219,8 @@ export default plugin({
     activeStorage = null
     lastRightActionsMs = 0
     renderedChannelId = ''
-    lastRenderedChatChannelId = null
-    lastRenderedChatChannelAt = 0
-    findByNameFn = null
+    lastChatChannelId = null
+    lastChatChannelAt = 0
     for (const unpatch of patches.splice(0)) {
       try { unpatch() } catch {}
     }
