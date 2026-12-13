@@ -209,6 +209,7 @@ function VoiceVmOverlay(props: any) {
   const [playing, setPlaying] = React.useState(false)
   const [playbackProgress, setPlaybackProgress] = React.useState(0)
   const [elapsedSecs, setElapsedSecs] = React.useState(0)
+  const [waveformWidth, setWaveformWidth] = React.useState(0)
   const pollRef = React.useRef<any>(null)
   const storage = props?.storage || activeStorage
 
@@ -337,13 +338,9 @@ function VoiceVmOverlay(props: any) {
     if (!preview?.path) return
     try {
       if (playing) {
-        await callNativeMethod('com.lifawaz.videovoicemessage.stopPreview', [])
+        await callNativeMethod('com.lifawaz.videovoicemessage.pausePreview', [])
         setPlaying(false)
-        setPlaybackProgress(0)
-        setElapsedSecs(0)
       } else {
-        setPlaybackProgress(0)
-        setElapsedSecs(0)
         await callNativeMethod('com.lifawaz.videovoicemessage.playPreview', [preview.path])
         setPlaying(true)
       }
@@ -389,14 +386,27 @@ function VoiceVmOverlay(props: any) {
     }
   }
 
-  const icon = (Component: any, fallback: string | null, color = '#ffffff') =>
-    Component
-      ? React.createElement(Component, { size: 'sm', style: { width: 18, height: 18, tintColor: color } })
-      : fallback
-        ? React.createElement(RN.Text, { style: { color, fontSize: 14, fontWeight: '700' } }, fallback)
-        : null
+  const shape = (style: any) => React.createElement(RN.View, { style })
+  const playIcon = () => shape({ width: 0, height: 0, borderTopWidth: 6, borderBottomWidth: 6, borderLeftWidth: 10, borderTopColor: 'transparent', borderBottomColor: 'transparent', borderLeftColor: '#ffffff', marginLeft: 2 })
+  const pauseIcon = () => React.createElement(RN.View, { style: { flexDirection: 'row', gap: 3 } },
+    shape({ width: 3, height: 12, borderRadius: 1.5, backgroundColor: '#ffffff' }),
+    shape({ width: 3, height: 12, borderRadius: 1.5, backgroundColor: '#ffffff' }),
+  )
+  const crossIcon = () => React.createElement(RN.View, { style: { width: 16, height: 16, alignItems: 'center', justifyContent: 'center' } },
+    shape({ position: 'absolute', width: 13, height: 2, borderRadius: 1, backgroundColor: '#ffffff', transform: [{ rotate: '45deg' }] }),
+    shape({ position: 'absolute', width: 13, height: 2, borderRadius: 1, backgroundColor: '#ffffff', transform: [{ rotate: '-45deg' }] }),
+  )
+  const sendIcon = () => shape({ width: 10, height: 10, borderTopWidth: 2.2, borderRightWidth: 2.2, borderColor: '#ffffff', transform: [{ rotate: '45deg' }], marginLeft: -3 })
+  const videoIcon = () => React.createElement(RN.View, { style: { flexDirection: 'row', alignItems: 'center' } },
+    shape({ width: 14, height: 10, borderRadius: 2, borderWidth: 1.6, borderColor: '#ffffff' }),
+    shape({ width: 0, height: 0, borderTopWidth: 4, borderBottomWidth: 4, borderLeftWidth: 5, borderTopColor: 'transparent', borderBottomColor: 'transparent', borderLeftColor: '#ffffff', marginLeft: 2 }),
+  )
+  const micIcon = () => React.createElement(RN.View, { style: { alignItems: 'center', justifyContent: 'center', width: 16, height: 18 } },
+    shape({ width: 8, height: 12, borderRadius: 4, borderWidth: 1.6, borderColor: '#ffffff' }),
+    shape({ width: 12, height: 5, borderBottomWidth: 1.6, borderLeftWidth: 1.6, borderRightWidth: 1.6, borderColor: '#ffffff', borderBottomLeftRadius: 6, borderBottomRightRadius: 6, marginTop: -1 }),
+  )
 
-  const optionButton = (label: string, Component: any, onPress: () => void, disabled = false) =>
+  const optionButton = (label: string, iconNode: any, onPress: () => void, disabled = false) =>
     React.createElement(
       RN.Pressable,
       {
@@ -419,7 +429,7 @@ function VoiceVmOverlay(props: any) {
       React.createElement(
         RN.View,
         { style: { flexDirection: 'row', alignItems: 'center', gap: 10 } },
-        icon(Component, null, '#ffffff'),
+        iconNode,
         React.createElement(RN.Text, { style: { color: '#ffffff', fontSize: 14, fontWeight: '600' } }, label),
       ),
       React.createElement(RN.Text, { style: { fontSize: 16, color: '#72767d' } }, '›'),
@@ -429,8 +439,8 @@ function VoiceVmOverlay(props: any) {
   const card = {
     width: '82%',
     maxWidth: 300,
-    backgroundColor: 'rgba(15, 17, 23, 0.96)',
-    borderColor: 'rgba(255, 255, 255, 0.12)',
+    backgroundColor: 'rgba(15, 17, 23, 0.94)',
+    borderColor: 'rgba(255, 255, 255, 0.16)',
     borderWidth: 1,
     borderRadius: 20,
     paddingHorizontal: 16,
@@ -448,8 +458,8 @@ function VoiceVmOverlay(props: any) {
         { style: card },
         React.createElement(RN.Text, { style: { color: '#ffffff', fontSize: 16, fontWeight: '700', textAlign: 'center' } }, 'Send Voice Message'),
         React.createElement(RN.Text, { style: { color: '#949ba4', fontSize: 12, textAlign: 'center', marginTop: 2, marginBottom: 14 } }, 'Choose a file to convert'),
-        optionButton('Video (Gallery)', VideoIconComp, chooseVideo, busy),
-        optionButton('Audio / Voice File', MicrophoneIconComp, chooseAudio, busy),
+        optionButton('Video (Gallery)', videoIcon(), chooseVideo, busy),
+        optionButton('Audio / Voice File', micIcon(), chooseAudio, busy),
         busy
           ? React.createElement(RN.ActivityIndicator, { color: '#b9c1d0', style: { marginTop: 16 } })
           : null,
@@ -487,8 +497,8 @@ function VoiceVmOverlay(props: any) {
             marginHorizontal: 12,
             marginBottom: 14,
             borderRadius: 24,
-            backgroundColor: 'rgba(15, 17, 23, 0.96)',
-            borderColor: 'rgba(255, 255, 255, 0.12)',
+            backgroundColor: 'rgba(15, 17, 23, 0.94)',
+            borderColor: 'rgba(255, 255, 255, 0.16)',
             borderWidth: 1,
             paddingHorizontal: 10,
             paddingVertical: 8,
@@ -502,18 +512,18 @@ function VoiceVmOverlay(props: any) {
           {
             onPress: discardPreview,
             disabled: busy,
-            style: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255, 255, 255, 0.07)' },
+            style: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255, 255, 255, 0.12)', borderColor: 'rgba(255, 255, 255, 0.24)', borderWidth: 1 },
           },
-          icon(TrashIconComp, null, '#f23f43'),
+          crossIcon(),
         ),
         React.createElement(
           RN.Pressable,
           {
             onPress: togglePreview,
             disabled: busy,
-            style: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255, 255, 255, 0.10)' },
+            style: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255, 255, 255, 0.12)', borderColor: 'rgba(255, 255, 255, 0.24)', borderWidth: 1 },
           },
-          React.createElement(RN.Text, { style: { fontSize: 14, color: '#ffffff', fontWeight: '700' } }, playing ? '⏸' : '▶'),
+          playing ? pauseIcon() : playIcon(),
         ),
         React.createElement(
           RN.View,
@@ -523,7 +533,23 @@ function VoiceVmOverlay(props: any) {
             RN.View,
             { style: { flexDirection: 'row', alignItems: 'center', minWidth: 0 } },
             React.createElement(RN.Text, { style: { color: '#ffffff', fontSize: 13, fontWeight: '700', marginRight: 7, fontVariant: ['tabular-nums'] } }, formatDuration(playing ? elapsedSecs : preview?.durationSecs)),
-            React.createElement(RN.View, { style: { flex: 1, height: 20, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' } }, ...bars),
+            React.createElement(
+      RN.Pressable,
+      {
+        onLayout: (event: any) => setWaveformWidth(Math.max(1, Number(event?.nativeEvent?.layout?.width) || 1)),
+        onPress: (event: any) => {
+          if (!preview?.path || waveformWidth <= 0) return
+          const locationX = Number(event?.nativeEvent?.locationX) || 0
+          const ratio = Math.max(0, Math.min(1, locationX / waveformWidth))
+          const targetMs = Math.floor(ratio * (preview.durationSecs * 1000))
+          setPlaybackProgress(ratio)
+          setElapsedSecs(Math.floor(targetMs / 1000))
+          void callNativeMethod('com.lifawaz.videovoicemessage.seekPreview', [String(targetMs)]).catch(() => {})
+        },
+        style: { flex: 1, height: 20, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
+      },
+      ...bars,
+    ),
           ),
         ),
         React.createElement(
@@ -535,7 +561,7 @@ function VoiceVmOverlay(props: any) {
           },
           busy
             ? React.createElement(RN.ActivityIndicator, { color: '#ffffff' })
-            : icon(SendIconComp, null, '#ffffff'),
+            : sendIcon(),
         ),
       ),
     ),
@@ -667,14 +693,8 @@ export default plugin({
 
     try {
       const lookupIcon = valenced.discord?.utils?.lookupGeneratedIconComponent
-      if (lookupIcon) {
-        VideoIconComp = lookupIcon('VideoIcon') || lookupIcon('FilmIcon')
-        MicrophoneIconComp = lookupIcon('MicrophoneIcon')
-        TrashIconComp = lookupIcon('TrashIcon')
-        SendIconComp = lookupIcon('SendMessageIcon') || lookupIcon('ArrowSmallUpIcon')
-      }
+      if (lookupIcon) VideoIconComp = lookupIcon('VideoIcon') || lookupIcon('FilmIcon')
     } catch {}
-
     cleanup(getModules(withProps('getVoiceChannelId', 'getChannelId'), (m: any) => { SelectedChannelStore = m }, { max: 1 }))
     cleanup(getModules(withProps('get', 'post', 'patch', 'del'), (m: any) => { RestAPI = m }, { max: 1 }))
     cleanup(getModules(withProps('getPendingReply'), (m: any) => { PendingReplyStore = m }, { max: 1 }))
@@ -717,9 +737,6 @@ export default plugin({
     openVoiceVmOverlay = null
     rightActionsHooked = false
     VideoIconComp = null
-    MicrophoneIconComp = null
-    TrashIconComp = null
-    SendIconComp = null
     if (Array.isArray(builtInCommandsRef)) {
       for (const id of registeredCommandIds) {
         const idx = builtInCommandsRef.findIndex(c => c?.id === id)
