@@ -33,7 +33,36 @@ let isBusy = false
 let openChooserFn: ((channelId?: string) => void) | null = null
 let lastSeenChannelId = ''
 let renderedChannelId = ''
+let lastRenderedChatChannelId: string | null = null
+let lastRenderedChatChannelAt = 0
+let findByNameFn: any = null
+const patches: Array<() => void> = []
 let showErrorModalFn: ((msg: string) => void) | null = null
+
+function hookChatChannelProps(componentNames: string[]) {
+  const findByName = findByNameFn
+  if (typeof findByName !== 'function') return
+  for (const name of componentNames) {
+    try {
+      const mod = findByName(name, false)
+      if (mod && typeof mod.type === 'function') {
+        const unpatch = valenced.patcher.before(mod, 'type', (...fnArgs: any[]) => {
+          try {
+            const first = fnArgs[0]
+            const props = Array.isArray(first) ? first[0] : first
+            if (!props || typeof props !== 'object') return
+            const cid = props.channelId ?? props.channel?.id ?? props.threadId ?? props.chatChannelId
+            if (typeof cid === 'string' && /^\\d{17,21}$/.test(cid)) {
+              lastRenderedChatChannelId = cid
+              lastRenderedChatChannelAt = Date.now()
+            }
+          } catch {}
+        })
+        if (typeof unpatch === 'function') patches.push(unpatch)
+      }
+    } catch {}
+  }
+}
 
 function showToast(keySuffix: string, text: string) {
   setTimeout(() => {
@@ -364,8 +393,14 @@ function VoiceVmOverlay() {
 
   React.useEffect(() => {
     showErrorModalFn = (msg: string) => setErrorMsg(String(msg || ''))
-    openChooserFn = (chOverride?: string) => {
-      const chId = getCurrentChannelId(chOverride)
+    openChooserFn = (explicitChannelId?: string | null) => {
+      const isValidSnowflake = (value: any): value is string =>
+        typeof value === 'string' && /^\\d{17,21}$/.test(value)
+      const chId = isValidSnowflake(explicitChannelId)
+        ? explicitChannelId
+        : isValidSnowflake(lastRenderedChatChannelId) && Date.now() - lastRenderedChatChannelAt < 60000
+          ? lastRenderedChatChannelId
+          : getCurrentChannelId()
       const permErr = checkVoiceMessagePermission(chId)
       if (permErr) {
         showErrorModalFn?.(permErr)
@@ -1021,8 +1056,20 @@ export default plugin({
     const { getModules, filters } = valenced.modules.finders
     const { withProps, createFilterGenerator } = filters
     const { after } = valenced.patcher
+    findByNameFn = valenced.modules?.finders?.findByName || null
     const React = valenced.react.React
     const RN = valenced.react.ReactNative
+
+    hookChatChannelProps([
+      'ChatInputRightActions',
+      'ChatInputSendButton',
+      'ChatInput',
+      'ChatInputConnected',
+      'ChatInputContainer',
+      'ChannelTextArea',
+      'Chat',
+      'MessagesConnected',
+    ])
 
     try {
       const lookupIcon = valenced.discord?.utils?.lookupGeneratedIconComponent
@@ -1103,6 +1150,12 @@ export default plugin({
     activeStorage = null
     lastRightActionsMs = 0
     renderedChannelId = ''
+    lastRenderedChatChannelId = null
+    lastRenderedChatChannelAt = 0
+    findByNameFn = null
+    for (const unpatch of patches.splice(0)) {
+      try { unpatch() } catch {}
+    }
     showErrorModalFn = null
     VideoIconComp = null
     openChooserFn = null
