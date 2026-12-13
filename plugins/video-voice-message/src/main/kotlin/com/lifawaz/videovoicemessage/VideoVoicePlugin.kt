@@ -6,6 +6,7 @@ import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.util.Base64
@@ -23,20 +24,14 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 private val playerLock = Any()
+private var previewPlayer: MediaPlayer? = null
 private var previewPath: String? = null
-private var previewPlayer: android.media.MediaPlayer? = null
 
-private fun stopPreviewController() {
-    synchronized(playerLock) {
-        val player = previewPlayer
-        previewPlayer = null
-        previewPath = null
-        if (player != null) {
-            try { if (player.isPlaying) player.stop() } catch (_: Throwable) {}
-            try { player.reset() } catch (_: Throwable) {}
-            try { player.release() } catch (_: Throwable) {}
-        }
-    }
+private fun releasePlayer() {
+    try { if (previewPlayer?.isPlaying == true) previewPlayer?.stop() } catch (_: Throwable) {}
+    try { previewPlayer?.release() } catch (_: Throwable) {}
+    previewPlayer = null
+    previewPath = null
 }
 
 @Suppress("UNUSED")
@@ -67,90 +62,59 @@ val videoVoicePlugin = plugin {
             val args = rawArgs.asDelegate()
             val path: String by args.string()
             synchronized(playerLock) {
-                val current = previewPlayer
-                if (current != null && previewPath == path) {
-                    current.start()
+                if (previewPlayer != null && previewPath == path) {
+                    if (!previewPlayer!!.isPlaying) previewPlayer!!.start()
                     "playing"
                 } else {
-                    stopPreviewController()
-                    val player = android.media.MediaPlayer()
-                    try {
-                        player.setDataSource(path)
-                        player.prepare()
-                        player.setOnCompletionListener {
-                            synchronized(playerLock) {
-                                try { it.seekTo(0) } catch (_: Throwable) {}
-                            }
+                    releasePlayer()
+                    previewPlayer = MediaPlayer()
+                    previewPlayer!!.setDataSource(path)
+                    previewPlayer!!.prepare()
+                    previewPlayer!!.setOnCompletionListener {
+                        synchronized(playerLock) {
+                            try { it.seekTo(0) } catch (_: Throwable) {}
                         }
-                        previewPlayer = player
-                        previewPath = path
-                        player.start()
-                        "playing"
-                    } catch (e: Throwable) {
-                        try { player.release() } catch (_: Throwable) {}
-                        previewPlayer = null
-                        previewPath = null
-                        throw e
                     }
+                    previewPlayer!!.start()
+                    previewPath = path
+                    "playing"
                 }
             }
         }
 
         registerNativeMethod("${manifest.id}.pausePreview") {
             synchronized(playerLock) {
-                try {
-                    if (previewPlayer?.isPlaying == true) {
-                        previewPlayer?.pause()
-                    }
-                } catch (_: Throwable) {}
+                if (previewPlayer?.isPlaying == true) previewPlayer?.pause()
                 "paused"
             }
         }
 
         registerNativeMethod("${manifest.id}.seekPreview") { rawArgs ->
             val args = rawArgs.asDelegate()
-            val positionValue: String by args.string()
-            val posMs = positionValue.toIntOrNull() ?: 0
+            val posStr: String by args.string()
             synchronized(playerLock) {
-                var player = previewPlayer
-                if (player == null && previewPath != null) {
-                    player = android.media.MediaPlayer()
-                    try {
-                        player.setDataSource(previewPath!!)
-                        player.prepare()
-                        player.setOnCompletionListener {
-                            synchronized(playerLock) {
-                                try { it.seekTo(0) } catch (_: Throwable) {}
-                            }
-                        }
-                        previewPlayer = player
-                    } catch (e: Throwable) {
-                        try { player.release() } catch (_: Throwable) {}
-                        throw e
-                    }
-                }
-                if (player != null) {
-                    try {
-                        player.seekTo(posMs.coerceIn(0, player.duration.coerceAtLeast(0)))
-                    } catch (_: Throwable) {}
+                val ms = posStr.toIntOrNull() ?: 0
+                previewPlayer?.let {
+                    it.seekTo(ms.coerceIn(0, max(0, it.duration)))
                 }
                 "seeked"
             }
         }
 
         registerNativeMethod("${manifest.id}.stopPreview") {
-            stopPreviewController()
-            "stopped"
+            synchronized(playerLock) {
+                releasePlayer()
+                "stopped"
+            }
         }
 
         registerNativeMethod("${manifest.id}.getPreviewState") {
             synchronized(playerLock) {
                 try {
-                    val player = previewPlayer
                     JSONObject().apply {
-                        put("playing", player?.isPlaying == true)
-                        put("positionMs", if (player != null) max(0, player.currentPosition) else 0)
-                        put("durationMs", if (player != null) max(0, player.duration) else 0)
+                        put("playing", previewPlayer?.isPlaying == true)
+                        put("positionMs", previewPlayer?.currentPosition ?: 0)
+                        put("durationMs", previewPlayer?.duration ?: 0)
                     }.toString()
                 } catch (_: Throwable) {
                     JSONObject().apply {
@@ -174,7 +138,9 @@ val videoVoicePlugin = plugin {
     }
 
     stop {
-        stopPreviewController()
+        synchronized(playerLock) {
+            releasePlayer()
+        }
     }
 }
 
