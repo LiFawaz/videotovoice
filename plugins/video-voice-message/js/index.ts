@@ -48,6 +48,29 @@ const recordChatChannel = (cid: unknown) => {
   }
 }
 
+function extractChannelIdFromProps(obj: any, depth = 0): string | null {
+  if (!obj || typeof obj !== 'object' || depth > 3) return null
+  const directValues = [
+    obj.channelId,
+    obj.channel?.id,
+    obj.threadId,
+    obj.chatChannelId,
+    obj.selectedChannelId,
+    obj.route?.params?.channelId,
+    obj.params?.channelId,
+  ]
+  for (const value of directValues) {
+    if (typeof value === 'string' && /^\d{17,21}$/.test(value)) return value
+  }
+  const skippedKeys = new Set(['children', '_owner', 'ref', 'style', 'theme', 'navigation'])
+  for (const key of Object.keys(obj)) {
+    if (skippedKeys.has(key)) continue
+    const found = extractChannelIdFromProps(obj[key], depth + 1)
+    if (found) return found
+  }
+  return null
+}
+
 function hookChatChannelProps(componentNames: string[]) {
   const findByName = findByNameFn
   if (typeof findByName !== 'function') return
@@ -78,8 +101,7 @@ function hookChatChannelProps(componentNames: string[]) {
       if (!patchTarget) continue
       const unpatch = valenced.patcher.before(patchTarget, patchMethod, (...fnArgs: any[]) => {
         try {
-          const props = firstArg(fnArgs)
-          recordChatChannel(props?.channelId ?? props?.channel?.id ?? props?.threadId ?? props?.chatChannelId)
+          recordChatChannel(extractChannelIdFromProps(firstArg(fnArgs)))
         } catch {}
       })
       if (typeof unpatch === 'function') patches.push(unpatch)
@@ -1094,15 +1116,22 @@ export default plugin({
       'ChatInputWrapper',
       'ChatInputContainer',
       'ChatInputActions',
+      'ChatInputView',
+      'ChatInputArea',
       'ChannelTextArea',
+      'MessageInput',
       'Chat',
       'ChannelChat',
+      'ChannelChatView',
       'ChatScreen',
       'ChatView',
       'Messages',
       'MessagesConnected',
       'VoiceChannelChat',
       'VoiceChannelChatDrawer',
+      'VoiceChannelChatModal',
+      'VoiceChannelChatView',
+      'TextInVoiceChat',
       'CallChat',
     ])
 
@@ -1123,8 +1152,35 @@ export default plugin({
     const pendingReplyStore = typeof findByProps === 'function' ? findByProps('getPendingReply') : null
     PendingReplyStore = pendingReplyStore
 
+    const messageStore = typeof findByProps === 'function' ? findByProps('getMessages', 'getMessage') : null
+    if (typeof messageStore?.getMessages === 'function') {
+      const unpatchMessages = valenced.patcher.before(messageStore, 'getMessages', (...fnArgs: any[]) => {
+        recordChatChannel(firstArg(fnArgs))
+      })
+      if (typeof unpatchMessages === 'function') patches.push(unpatchMessages)
+    }
+
     cleanup(getModules(withProps('dispatch', 'subscribe', 'register'), (m: any) => {
       FluxDispatcher = m
+      const trackedActionTypes = new Set([
+        'CHANNEL_SELECT',
+        'VOICE_CHANNEL_SELECT',
+        'CHANNEL_PRELOAD',
+        'LOAD_MESSAGES',
+        'LOAD_MESSAGES_SUCCESS',
+        'ACK_MESSAGES',
+        'CHANNEL_FOCUS',
+        'DRAFT_CHANGE',
+        'CHAT_INPUT_SET_EDITING',
+        'NAVIGATION_SET_STATE',
+      ])
+      const unpatchDispatch = valenced.patcher.before(m, 'dispatch', (...fnArgs: any[]) => {
+        const action = firstArg(fnArgs)
+        if (!trackedActionTypes.has(action?.type)) return
+        const channelId = action.channelId ?? action.route?.params?.channelId ?? action.params?.channelId
+        recordChatChannel(channelId)
+      })
+      if (typeof unpatchDispatch === 'function') patches.push(unpatchDispatch)
       const onCh = (action: any) => {
         const channelId = String(action?.channelId || '')
         if (/^\d{17,21}$/.test(channelId)) lastSeenChannelId = channelId
