@@ -484,7 +484,7 @@ function VoiceVmOverlay(props: any) {
             disabled: busy,
             style: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255, 255, 255, 0.10)' },
           },
-          icon(playing ? PauseIconComp : PlayIconComp, playing ? 'Ⅱ' : '▶', '#f2f3f5', 20),
+          icon(playing ? PauseIconComp : PlayIconComp, playing ? 'Ⅱ' : '▶', '#f2f3f5', 14),
         ),
         React.createElement(
           RN.View,
