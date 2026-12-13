@@ -15,11 +15,17 @@ let PendingReplyStore: any = null
 let FluxDispatcher: any = null
 let FileModule: any = null
 let VideoIconComp: any = null
+let MicrophoneIconComp: any = null
+let TrashIconComp: any = null
+let PlayIconComp: any = null
+let PauseIconComp: any = null
+let SendIconComp: any = null
 let activeStorage: any = null
 let builtInCommandsRef: any[] | null = null
 let registeredCommandIds: string[] = []
 let rightActionsHooked = false
 let isSending = false
+let openVoiceVmOverlay: ((channelId?: string) => void) | null = null
 
 function showToast(keySuffix: string, text: string) {
   setTimeout(() => {
@@ -71,18 +77,9 @@ function base64ToUint8Array(b64: string) {
   return bytes
 }
 
-async function readBytes(path: string): Promise<Uint8Array> {
-  const cleanPath = path.startsWith('file://') ? path.slice(7) : path
-  const fileUri = path.includes('://') ? path : `file://${path}`
-  if (FileModule?.readFile) {
-    try {
-      const b64 = await FileModule.readFile(cleanPath, 'base64')
-      if (typeof b64 === 'string' && b64.length > 0) return base64ToUint8Array(b64)
-    } catch {}
-  }
-  const res = await fetch(fileUri)
-  const ab = await res.arrayBuffer()
-  return new Uint8Array(ab)
+function formatDuration(value: any) {
+  const seconds = Math.max(0, Math.floor(Number(value) || 0))
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
 }
 
 function getDocumentPicker(RN: any) {
@@ -111,112 +108,81 @@ async function pickAudioOrVoiceFile(RN: any) {
   }
 }
 
-async function sendPickedVoiceFile(media: any, targetChannelId: string, storage: any) {
-  if (!media?.path) return
-  const RN = valenced.react?.ReactNative
-  const Alert = RN?.Alert
-  const beginSend = async () => {
-    if (isSending) {
-      showToast('BUSY', 'Already converting a file...')
-      return
-    }
-    isSending = true
+async function readBytes(path: string): Promise<Uint8Array> {
+  const cleanPath = path.startsWith('file://') ? path.slice(7) : path
+  const fileUri = path.includes('://') ? path : `file://${path}`
+  if (FileModule?.readFile) {
     try {
-      showToast('CONV', 'Converting to real OGG voice message...')
-      const rawRes = await callNativeMethod('com.lifawaz.videovoicemessage.convertToOgg', [
-        media.path,
-      ])
-      const parsed = JSON.parse(String(rawRes || '{}'))
-      if (!parsed.ok || !parsed.path) {
-        throw new Error(parsed.error || 'Native OGG conversion failed')
-      }
+      const b64 = await FileModule.readFile(cleanPath, 'base64')
+      if (typeof b64 === 'string' && b64.length > 0) return base64ToUint8Array(b64)
+    } catch {}
+  }
+  const res = await fetch(fileUri)
+  const ab = await res.arrayBuffer()
+  return new Uint8Array(ab)
+}
 
-      const bytes = await readBytes(parsed.path)
-      if (!bytes.length) throw new Error('Converted OGG file is empty')
+async function uploadAndSendOgg(parsed: any, targetChannelId: string) {
+  const bytes = await readBytes(String(parsed.path))
+  if (!bytes.length) throw new Error('Converted OGG file is empty')
 
-      const slotRes = await RestAPI.post({
-        url: `/channels/${targetChannelId}/attachments`,
-        body: {
-          files: [{ filename: 'voice-message.ogg', file_size: bytes.length, id: '0' }],
-        },
-      })
-      const slotBody = slotRes?.body || slotRes
-      const slot = slotBody?.attachments?.[0]
-      if (!slot?.upload_url || !slot?.upload_filename) {
-        throw new Error('Failed to get upload URL')
-      }
+  const slotRes = await RestAPI.post({
+    url: `/channels/${targetChannelId}/attachments`,
+    body: {
+      files: [{ filename: 'voice-message.ogg', file_size: bytes.length, id: '0' }],
+    },
+  })
+  const slotBody = slotRes?.body || slotRes
+  const slot = slotBody?.attachments?.[0]
+  if (!slot?.upload_url || !slot?.upload_filename) throw new Error('Failed to get upload URL')
 
-      const putRes = await fetch(slot.upload_url, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'audio/ogg' },
-        body: bytes as any,
-      })
-      if (!putRes.ok) throw new Error(`Upload failed (${putRes.status})`)
+  const putRes = await fetch(slot.upload_url, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'audio/ogg' },
+    body: bytes as any,
+  })
+  if (!putRes.ok) throw new Error(`Upload failed (${putRes.status})`)
 
-      const msgBody: any = {
-        content: '',
-        channel_id: targetChannelId,
-        type: 0,
-        tts: false,
-        flags: 8192,
-        attachments: [
-          {
-            id: '0',
-            filename: 'voice-message.ogg',
-            uploaded_filename: slot.upload_filename,
-            duration_secs: parsed.durationSecs || 5,
-            waveform: parsed.waveform || 'AEtWPyUaGA4OEAcA',
-          },
-        ],
-      }
+  const msgBody: any = {
+    content: '',
+    channel_id: targetChannelId,
+    type: 0,
+    tts: false,
+    flags: 8192,
+    attachments: [{
+      id: '0',
+      filename: 'voice-message.ogg',
+      uploaded_filename: slot.upload_filename,
+      duration_secs: parsed.durationSecs || 5,
+      waveform: parsed.waveform || 'AEtWPyUaGA4OEAcA',
+    }],
+  }
 
-      const pendingReply = PendingReplyStore?.getPendingReply?.(targetChannelId)
-      if (pendingReply?.message?.id) {
-        msgBody.message_reference = {
-          channel_id: pendingReply.channel?.id || targetChannelId,
-          message_id: pendingReply.message.id,
-        }
-        msgBody.allowed_mentions = {
-          parse: ['users', 'roles', 'everyone'],
-          replied_user: pendingReply.shouldMention !== false,
-        }
-      }
-
-      await RestAPI.post({
-        url: `/channels/${targetChannelId}/messages`,
-        body: msgBody,
-      })
-
-      if (pendingReply) {
-        try {
-          FluxDispatcher?.dispatch?.({ type: 'DELETE_PENDING_REPLY', channelId: targetChannelId })
-        } catch {}
-      }
-      showToast('SENT', 'Voice message sent!')
-    } catch (err: any) {
-      if (err?.code !== 'E_PICKER_CANCELLED') {
-        showToast('ERR', String(err?.message || 'Failed to send voice message'))
-      }
-    } finally {
-      isSending = false
+  const pendingReply = PendingReplyStore?.getPendingReply?.(targetChannelId)
+  if (pendingReply?.message?.id) {
+    msgBody.message_reference = {
+      channel_id: pendingReply.channel?.id || targetChannelId,
+      message_id: pendingReply.message.id,
+    }
+    msgBody.allowed_mentions = {
+      parse: ['users', 'roles', 'everyone'],
+      replied_user: pendingReply.shouldMention !== false,
     }
   }
 
-  if (getSettings(storage).confirmSend !== false && Alert?.alert) {
-    Alert.alert('Send Voice Message?', 'File: ' + media.displayName, [
-      { text: 'Cancel', style: 'cancel' },
-      { text: 'Send', onPress: () => { void beginSend() } },
-    ])
-  } else {
-    await beginSend()
+  await RestAPI.post({
+    url: `/channels/${targetChannelId}/messages`,
+    body: msgBody,
+  })
+
+  if (pendingReply) {
+    try {
+      FluxDispatcher?.dispatch?.({ type: 'DELETE_PENDING_REPLY', channelId: targetChannelId })
+    } catch {}
   }
 }
 
-async function pickAndSendVideoVoiceMessage(channelIdOverride?: string, storage: any = activeStorage) {
-  if (isSending) {
-    showToast('BUSY', 'Already converting a file...')
-    return
-  }
+function pickAndSendVideoVoiceMessage(channelIdOverride?: string, storage: any = activeStorage) {
   const targetChannelId =
     String(channelIdOverride || '').trim() || SelectedChannelStore?.getChannelId?.() || ''
   if (!targetChannelId) {
@@ -227,58 +193,326 @@ async function pickAndSendVideoVoiceMessage(channelIdOverride?: string, storage:
     showToast('NOREST', 'Discord RestAPI not ready')
     return
   }
-
-  const RN = valenced.react?.ReactNative
-  const Alert = RN?.Alert
-  const videoPicker = getPicker()
-  if (!Alert?.alert) {
-    showToast('NOALERT', 'Native alert is not available')
+  if (!openVoiceVmOverlay) {
+    showToast('NOUI', 'Open the chat screen first')
     return
   }
+  openVoiceVmOverlay(targetChannelId)
+}
 
-  Alert.alert('Choose a File', 'Select the type of file to send', [
-    {
-      text: 'Video (Gallery)',
-      onPress: async () => {
-        try {
-          if (!videoPicker?.openPicker) throw new Error('Video picker not available')
-          const picked = await videoPicker.openPicker({ mediaType: 'video', multiple: false })
-          if (!picked?.path) return
-          await sendPickedVoiceFile({
-            path: String(picked.path),
-            displayName: String(picked.filename || picked.path.split('/').pop() || 'video'),
-          }, targetChannelId, storage)
-        } catch (err: any) {
-          if (err?.code !== 'E_PICKER_CANCELLED') {
-            showToast('ERR', String(err?.message || 'Failed to pick video'))
-          }
-        }
+function VoiceVmOverlay(props: any) {
+  const React = valenced.react.React
+  const RN = valenced.react.ReactNative
+  const [visible, setVisible] = React.useState(false)
+  const [mode, setMode] = React.useState('chooser')
+  const [targetChannelId, setTargetChannelId] = React.useState('')
+  const [busy, setBusy] = React.useState(false)
+  const [preview, setPreview] = React.useState<any>(null)
+  const [playing, setPlaying] = React.useState(false)
+  const pollRef = React.useRef<any>(null)
+  const storage = props?.storage || activeStorage
+
+  React.useEffect(() => {
+    openVoiceVmOverlay = (channelId?: string) => {
+      const channel = String(channelId || '').trim() || SelectedChannelStore?.getChannelId?.() || ''
+      if (!channel) {
+        showToast('NOCH', 'Open a channel first')
+        return
+      }
+      setTargetChannelId(channel)
+      setMode('chooser')
+      setVisible(true)
+    }
+    return () => {
+      if (openVoiceVmOverlay) openVoiceVmOverlay = null
+      if (pollRef.current) clearInterval(pollRef.current)
+      pollRef.current = null
+      void callNativeMethod('com.lifawaz.videovoicemessage.stopPreview', []).catch(() => {})
+    }
+  }, [])
+
+  React.useEffect(() => {
+    if (!playing || !preview?.path) {
+      if (pollRef.current) clearInterval(pollRef.current)
+      pollRef.current = null
+      return
+    }
+    pollRef.current = setInterval(async () => {
+      try {
+        const status = await callNativeMethod('com.lifawaz.videovoicemessage.isPreviewPlaying', [])
+        if (String(status) !== 'true') setPlaying(false)
+      } catch {
+        setPlaying(false)
+      }
+    }, 300)
+    return () => {
+      if (pollRef.current) clearInterval(pollRef.current)
+      pollRef.current = null
+    }
+  }, [playing, preview?.path])
+
+  const closeOverlay = async () => {
+    try { await callNativeMethod('com.lifawaz.videovoicemessage.stopPreview', []) } catch {}
+    setPlaying(false)
+    setVisible(false)
+    setBusy(false)
+    setPreview(null)
+    setMode('chooser')
+  }
+
+  const convertPickedFile = async (media: any) => {
+    if (!media?.path || busy || isSending) return
+    setBusy(true)
+    isSending = true
+    try {
+      showToast('CONV', 'Converting to real OGG voice message...')
+      const rawRes = await callNativeMethod('com.lifawaz.videovoicemessage.convertToOgg', [media.path])
+      const parsed = JSON.parse(String(rawRes || '{}'))
+      if (!parsed.ok || !parsed.path) throw new Error(parsed.error || 'Native OGG conversion failed')
+      const nextPreview = {
+        path: String(parsed.path),
+        durationSecs: Number(parsed.durationSecs) || 0,
+        waveform: String(parsed.waveform || ''),
+        displayName: String(media.displayName || 'voice-message.ogg'),
+      }
+      setPreview(nextPreview)
+      if (getSettings(storage).confirmSend === false) {
+        await uploadAndSendOgg(parsed, targetChannelId)
+        showToast('SENT', 'Voice message sent!')
+        await closeOverlay()
+      } else {
+        setMode('preview')
+      }
+    } catch (err: any) {
+      showToast('ERR', String(err?.message || 'Failed to convert or send file'))
+      setPreview(null)
+      setMode('chooser')
+    } finally {
+      isSending = false
+      setBusy(false)
+    }
+  }
+
+  const chooseVideo = async () => {
+    try {
+      const picker = getPicker()
+      if (!picker?.openPicker) throw new Error('Video picker not available')
+      const picked = await picker.openPicker({ mediaType: 'video', multiple: false })
+      if (!picked?.path) return
+      await convertPickedFile({
+        path: String(picked.path),
+        displayName: String(picked.filename || picked.path.split('/').pop() || 'video'),
+      })
+    } catch (err: any) {
+      if (err?.code !== 'E_PICKER_CANCELLED') showToast('ERR', String(err?.message || 'Failed to pick video'))
+    }
+  }
+
+  const chooseAudio = async () => {
+    try {
+      const picked = await pickAudioOrVoiceFile(RN)
+      if (picked) await convertPickedFile(picked)
+    } catch (err: any) {
+      if (err?.code !== 'E_PICKER_CANCELLED' && err?.code !== 'DOCUMENT_PICKER_CANCELED') {
+        showToast('ERR', String(err?.message || 'Failed to pick audio file'))
+      }
+    }
+  }
+
+  const togglePreview = async () => {
+    if (!preview?.path) return
+    try {
+      if (playing) {
+        await callNativeMethod('com.lifawaz.videovoicemessage.stopPreview', [])
+        setPlaying(false)
+      } else {
+        await callNativeMethod('com.lifawaz.videovoicemessage.playPreview', [preview.path])
+        setPlaying(true)
+      }
+    } catch (err: any) {
+      setPlaying(false)
+      showToast('PREVIEW', String(err?.message || 'Unable to play preview'))
+    }
+  }
+
+  const discardPreview = async () => {
+    try { await callNativeMethod('com.lifawaz.videovoicemessage.stopPreview', []) } catch {}
+    setPlaying(false)
+    setPreview(null)
+    setMode('chooser')
+  }
+
+  const sendPreview = async () => {
+    if (!preview?.path || busy || isSending) return
+    setBusy(true)
+    isSending = true
+    try {
+      await callNativeMethod('com.lifawaz.videovoicemessage.stopPreview', [])
+      setPlaying(false)
+      showToast('UPLOAD', 'Uploading voice message...')
+      await uploadAndSendOgg(preview, targetChannelId)
+      showToast('SENT', 'Voice message sent!')
+      await closeOverlay()
+    } catch (err: any) {
+      showToast('ERR', String(err?.message || 'Failed to send voice message'))
+    } finally {
+      isSending = false
+      setBusy(false)
+    }
+  }
+
+  const icon = (Component: any, fallback: string, color = '#f2f3f5', size = 20) =>
+    Component
+      ? React.createElement(Component, { size, color, style: { width: size, height: size, tintColor: color } })
+      : React.createElement(RN.Text, { style: { color, fontSize: size, fontWeight: '700' } }, fallback)
+
+  const pillButton = (label: string, leading: any, onPress: () => void, disabled = false) =>
+    React.createElement(
+      RN.Pressable,
+      {
+        onPress,
+        disabled,
+        style: {
+          minHeight: 58,
+          width: '100%',
+          borderRadius: 999,
+          backgroundColor: 'rgba(255, 255, 255, 0.08)',
+          borderColor: 'rgba(255, 255, 255, 0.14)',
+          borderWidth: 1,
+          flexDirection: 'row',
+          alignItems: 'center',
+          justifyContent: 'center',
+          gap: 12,
+          opacity: disabled ? 0.55 : 1,
+          marginTop: 12,
+        },
       },
-    },
-    {
-      text: 'Audio / Voice File',
-      onPress: async () => {
-        try {
-          const picked = await pickAudioOrVoiceFile(RN)
-          if (!picked) return
-          await sendPickedVoiceFile(picked, targetChannelId, storage)
-        } catch (err: any) {
-          if (err?.code !== 'E_PICKER_CANCELLED' && err?.code !== 'DOCUMENT_PICKER_CANCELED') {
-            showToast('ERR', String(err?.message || 'Failed to pick audio file'))
-          }
-        }
-      },
-    },
-    { text: 'Cancel', style: 'cancel' },
-  ])
+      leading,
+      React.createElement(RN.Text, { style: { color: '#f2f3f5', fontSize: 16, fontWeight: '600' } }, label),
+    )
+
+  const backdrop = { flex: 1, backgroundColor: 'rgba(0,0,0,0.55)', justifyContent: 'center', alignItems: 'center', paddingHorizontal: 22 }
+  const card = {
+    width: '100%',
+    maxWidth: 420,
+    backgroundColor: 'rgba(18, 20, 26, 0.90)',
+    borderColor: 'rgba(255, 255, 255, 0.14)',
+    borderWidth: 1,
+    borderRadius: 24,
+    padding: 20,
+  }
+
+  const chooserModal = React.createElement(
+    RN.Modal,
+    { transparent: true, animationType: 'fade', visible: visible && mode === 'chooser', onRequestClose: closeOverlay },
+    React.createElement(
+      RN.View,
+      { style: backdrop },
+      React.createElement(
+        RN.View,
+        { style: card },
+        React.createElement(RN.Text, { style: { color: '#ffffff', fontSize: 22, fontWeight: '700', textAlign: 'center' } }, 'Send Voice Message'),
+        React.createElement(RN.Text, { style: { color: '#aeb4c0', fontSize: 15, textAlign: 'center', marginTop: 7, marginBottom: 10 } }, 'Choose a file to convert'),
+        pillButton('Video (Gallery)', icon(VideoIconComp, '▣'), chooseVideo, busy),
+        pillButton('Audio / Voice File', icon(MicrophoneIconComp, '♩'), chooseAudio, busy),
+        busy
+          ? React.createElement(RN.ActivityIndicator, { color: '#b9c1d0', style: { marginTop: 16 } })
+          : null,
+        React.createElement(
+          RN.Pressable,
+          { onPress: closeOverlay, disabled: busy, style: { alignItems: 'center', paddingTop: 19, paddingBottom: 2 } },
+          React.createElement(RN.Text, { style: { color: '#aeb4c0', fontSize: 15, fontWeight: '500' } }, 'Cancel'),
+        ),
+      ),
+    ),
+  )
+
+  const waveform = preview ? base64ToUint8Array(preview.waveform) : new Uint8Array(0)
+  const bars = Array.from({ length: 28 }, (_unused, index) => {
+    const sourceIndex = Math.floor(index * (waveform.length || 1) / 28)
+    const magnitude = waveform.length ? waveform[sourceIndex] : 90
+    const height = Math.max(5, Math.min(31, Math.round((magnitude / 255) * 31)))
+    return React.createElement(RN.View, {
+      key: `wave-${index}`,
+      style: { width: 3, height, borderRadius: 3, backgroundColor: 'rgba(220, 225, 235, 0.78)', marginHorizontal: 1 },
+    })
+  })
+
+  const previewModal = React.createElement(
+    RN.Modal,
+    { transparent: true, animationType: 'fade', visible: visible && mode === 'preview' && !!preview, onRequestClose: discardPreview },
+    React.createElement(
+      RN.View,
+      { style: { flex: 1, backgroundColor: 'rgba(0,0,0,0.25)', justifyContent: 'flex-end', paddingHorizontal: 14, paddingBottom: 24 } },
+      React.createElement(
+        RN.View,
+        {
+          style: {
+            minHeight: 92,
+            borderRadius: 28,
+            backgroundColor: 'rgba(18, 20, 26, 0.92)',
+            borderColor: 'rgba(255, 255, 255, 0.14)',
+            borderWidth: 1,
+            paddingHorizontal: 12,
+            paddingVertical: 12,
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 10,
+          },
+        },
+        React.createElement(
+          RN.Pressable,
+          {
+            onPress: discardPreview,
+            disabled: busy,
+            style: { width: 48, height: 48, borderRadius: 24, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.08)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.14)' },
+          },
+          icon(TrashIconComp, '⌫', '#e5e7eb', 20),
+        ),
+        React.createElement(
+          RN.Pressable,
+          {
+            onPress: togglePreview,
+            disabled: busy,
+            style: { width: 48, height: 48, borderRadius: 24, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.08)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.14)' },
+          },
+          icon(playing ? PauseIconComp : PlayIconComp, playing ? 'Ⅱ' : '▶', '#f2f3f5', 20),
+        ),
+        React.createElement(
+          RN.View,
+          { style: { flex: 1, minWidth: 0, justifyContent: 'center' } },
+          React.createElement(RN.Text, { numberOfLines: 1, ellipsizeMode: 'middle', style: { color: '#aeb4c0', fontSize: 11, marginBottom: 5 } }, preview?.displayName || 'voice-message.ogg'),
+          React.createElement(
+            RN.View,
+            { style: { flexDirection: 'row', alignItems: 'center', minWidth: 0 } },
+            React.createElement(RN.Text, { style: { color: '#ffffff', fontSize: 17, fontWeight: '700', marginRight: 7, fontVariant: ['tabular-nums'] } }, formatDuration(preview?.durationSecs)),
+            React.createElement(RN.View, { style: { flex: 1, height: 34, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' } }, ...bars),
+          ),
+        ),
+        React.createElement(
+          RN.Pressable,
+          {
+            onPress: sendPreview,
+            disabled: busy,
+            style: { width: 54, height: 54, borderRadius: 14, backgroundColor: '#5865F2', alignItems: 'center', justifyContent: 'center', opacity: busy ? 0.6 : 1 },
+          },
+          busy
+            ? React.createElement(RN.ActivityIndicator, { color: '#ffffff' })
+            : icon(SendIconComp, '➤', '#ffffff', 24),
+        ),
+      ),
+    ),
+  )
+
+  return React.createElement(RN.View, null, chooserModal, previewModal)
 }
 
 function wrapWithChatButton(tree: any, React: any, RN: any, storage: any) {
   try {
-    if (!getSettings(storage).showChatButton) return tree
     const Pressable = RN.Pressable || RN.TouchableOpacity
     const { View, Text } = RN
-    if (!Pressable || !View || !Text) return tree
+    if (!View) return tree
+    const showButton = getSettings(storage).showChatButton !== false && !!Pressable && !!Text
 
     const iconEl = VideoIconComp
       ? React.createElement(VideoIconComp, {
@@ -288,28 +522,22 @@ function wrapWithChatButton(tree: any, React: any, RN: any, storage: any) {
         })
       : React.createElement(Text, { style: { fontSize: 18, color: '#b5bac1', fontWeight: '700' } }, '▶')
 
-    const btn = React.createElement(
+    const btn = showButton ? React.createElement(
       Pressable,
       {
         key: 'lifawaz-videovm-btn',
         hitSlop: { top: 8, bottom: 8, left: 6, right: 6 },
         accessibilityLabel: 'Send Video Voice Message',
         onPress: () => pickAndSendVideoVoiceMessage(undefined, storage),
-        style: {
-          width: 34,
-          height: 34,
-          alignItems: 'center',
-          justifyContent: 'center',
-          marginRight: 2,
-          backgroundColor: 'transparent',
-        },
+        style: { width: 34, height: 34, alignItems: 'center', justifyContent: 'center', marginRight: 2, backgroundColor: 'transparent' },
       },
       iconEl,
-    )
+    ) : null
 
     return React.createElement(
       View,
       { key: 'lifawaz-videovm-wrap', style: { flexDirection: 'row', alignItems: 'center' } },
+      React.createElement(VoiceVmOverlay, { key: 'lifawaz-videovm-overlay', storage }),
       btn,
       tree || null,
     )
@@ -368,36 +596,24 @@ function SettingsComponent(props: any) {
           RN.View,
           { style: { padding: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' } },
           React.createElement(RN.Text, { style: { color: '#ffffff', fontSize: 15, fontWeight: '600' } }, 'Show Chat Bar Button'),
-          React.createElement(RN.Switch, {
-            value: state.showChatButton !== false,
-            onValueChange: (v: boolean) => setFlag('showChatButton', v),
-          }),
+          React.createElement(RN.Switch, { value: state.showChatButton !== false, onValueChange: (v: boolean) => setFlag('showChatButton', v) }),
         ),
         React.createElement(
           RN.View,
           { style: { padding: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' } },
           React.createElement(RN.Text, { style: { color: '#ffffff', fontSize: 15, fontWeight: '600' } }, 'Enable /videovoicemessage'),
-          React.createElement(RN.Switch, {
-            value: state.enableCommand !== false,
-            onValueChange: (v: boolean) => setFlag('enableCommand', v),
-          }),
+          React.createElement(RN.Switch, { value: state.enableCommand !== false, onValueChange: (v: boolean) => setFlag('enableCommand', v) }),
         ),
         React.createElement(
           RN.View,
           { style: { padding: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' } },
           React.createElement(RN.Text, { style: { color: '#ffffff', fontSize: 15, fontWeight: '600' } }, 'Confirm Before Sending'),
-          React.createElement(RN.Switch, {
-            value: state.confirmSend !== false,
-            onValueChange: (v: boolean) => setFlag('confirmSend', v),
-          }),
+          React.createElement(RN.Switch, { value: state.confirmSend !== false, onValueChange: (v: boolean) => setFlag('confirmSend', v) }),
         ),
       ),
       React.createElement(
         RN.Pressable,
-        {
-          onPress: () => pickAndSendVideoVoiceMessage(undefined, storage),
-          style: { backgroundColor: '#5865f2', paddingVertical: 12, borderRadius: 12, alignItems: 'center' },
-        },
+        { onPress: () => pickAndSendVideoVoiceMessage(undefined, storage), style: { backgroundColor: '#5865f2', paddingVertical: 12, borderRadius: 12, alignItems: 'center' } },
         React.createElement(RN.Text, { style: { color: '#ffffff', fontSize: 15, fontWeight: '700' } }, 'Pick Video & Send Voice Message'),
       ),
     ),
@@ -412,12 +628,17 @@ export default plugin({
     const { getModules, filters } = valenced.modules.finders
     const { withProps, createFilterGenerator } = filters
     const { after } = valenced.patcher
-    const React = valenced.react.React
-    const RN = valenced.react.ReactNative
 
     try {
       const lookupIcon = valenced.discord?.utils?.lookupGeneratedIconComponent
-      if (lookupIcon) VideoIconComp = lookupIcon('VideoIcon') || lookupIcon('FilmIcon') || lookupIcon('MicrophoneIcon')
+      if (lookupIcon) {
+        VideoIconComp = lookupIcon('VideoIcon') || lookupIcon('FilmIcon')
+        MicrophoneIconComp = lookupIcon('MicrophoneIcon')
+        TrashIconComp = lookupIcon('TrashIcon') || lookupIcon('DeleteIcon')
+        PlayIconComp = lookupIcon('PlayIcon')
+        PauseIconComp = lookupIcon('PauseIcon')
+        SendIconComp = lookupIcon('SendIcon') || lookupIcon('ArrowUpIcon')
+      }
     } catch {}
 
     cleanup(getModules(withProps('getVoiceChannelId', 'getChannelId'), (m: any) => { SelectedChannelStore = m }, { max: 1 }))
@@ -425,6 +646,7 @@ export default plugin({
     cleanup(getModules(withProps('getPendingReply'), (m: any) => { PendingReplyStore = m }, { max: 1 }))
     cleanup(getModules(withProps('dispatch', 'subscribe'), (m: any) => { FluxDispatcher = m }, { max: 1 }))
 
+    const RN = valenced.react?.ReactNative
     FileModule = valenced.discord?.native?.FileModule || RN?.NativeModules?.DCDFileManager || RN?.NativeModules?.FileModule || null
     if (!FileModule) cleanup(getModules(withProps('getSize', 'readFile'), (m: any) => { FileModule = m }, { max: 1 }))
 
@@ -436,11 +658,11 @@ export default plugin({
       cleanup(getModules(withMemo('ChatInputRightActions'), (mod: any) => {
         if (!mod?.type) return
         rightActionsHooked = true
-        cleanup(after(mod, 'type', (tree: any) => wrapWithChatButton(tree, React, RN, jsonStorage)))
+        cleanup(after(mod, 'type', (tree: any) => wrapWithChatButton(tree, valenced.react.React, RN, jsonStorage)))
       }, { max: 1 }))
       cleanup(getModules(withMemo('ChatInputSendButton'), (mod: any) => {
         if (!mod?.type) return
-        cleanup(after(mod, 'type', (tree: any) => (rightActionsHooked ? tree : wrapWithChatButton(tree, React, RN, jsonStorage))))
+        cleanup(after(mod, 'type', (tree: any) => (rightActionsHooked ? tree : wrapWithChatButton(tree, valenced.react.React, RN, jsonStorage))))
       }, { max: 1 }))
     }
 
@@ -458,8 +680,14 @@ export default plugin({
   },
   stop() {
     activeStorage = null
+    openVoiceVmOverlay = null
     rightActionsHooked = false
     VideoIconComp = null
+    MicrophoneIconComp = null
+    TrashIconComp = null
+    PlayIconComp = null
+    PauseIconComp = null
+    SendIconComp = null
     if (Array.isArray(builtInCommandsRef)) {
       for (const id of registeredCommandIds) {
         const idx = builtInCommandsRef.findIndex(c => c?.id === id)
@@ -468,6 +696,7 @@ export default plugin({
     }
     registeredCommandIds = []
     builtInCommandsRef = null
+    void callNativeMethod('com.lifawaz.videovoicemessage.stopPreview', []).catch(() => {})
   },
   SettingsComponent,
 })

@@ -22,6 +22,21 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+private val previewLock = Any()
+private var previewPlayer: android.media.MediaPlayer? = null
+
+private fun stopPreviewController() {
+    synchronized(previewLock) {
+        val player = previewPlayer
+        previewPlayer = null
+        if (player != null) {
+            try { if (player.isPlaying) player.stop() } catch (_: Throwable) {}
+            try { player.reset() } catch (_: Throwable) {}
+            try { player.release() } catch (_: Throwable) {}
+        }
+    }
+}
+
 @Suppress("UNUSED")
 val videoVoicePlugin = plugin {
     start {
@@ -45,6 +60,52 @@ val videoVoicePlugin = plugin {
                 }.toString()
             }
         }
+
+        registerNativeMethod("${manifest.id}.playPreview") { rawArgs ->
+            val args = rawArgs.asDelegate()
+            val path: String by args.string()
+            synchronized(previewLock) {
+                stopPreviewController()
+                val player = android.media.MediaPlayer()
+                try {
+                    player.setDataSource(path)
+                    player.setOnCompletionListener { completed ->
+                        synchronized(previewLock) {
+                            if (previewPlayer === completed) {
+                                previewPlayer = null
+                                try { completed.release() } catch (_: Throwable) {}
+                            }
+                        }
+                    }
+                    player.prepare()
+                    player.start()
+                    previewPlayer = player
+                    "playing"
+                } catch (e: Throwable) {
+                    try { player.release() } catch (_: Throwable) {}
+                    throw e
+                }
+            }
+        }
+
+        registerNativeMethod("${manifest.id}.stopPreview") {
+            stopPreviewController()
+            "stopped"
+        }
+
+        registerNativeMethod("${manifest.id}.isPreviewPlaying") {
+            synchronized(previewLock) {
+                try {
+                    previewPlayer?.isPlaying == true
+                } catch (_: Throwable) {
+                    false
+                }
+            }.toString()
+        }
+    }
+
+    stop {
+        stopPreviewController()
     }
 }
 
