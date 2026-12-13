@@ -2,6 +2,7 @@
 
 package com.lifawaz.videovoicemessage
 
+import android.app.Application
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
@@ -26,12 +27,20 @@ import kotlin.math.roundToInt
 private val playerLock = Any()
 private var previewPlayer: MediaPlayer? = null
 private var previewPath: String? = null
+private var pendingSeekMs: Int = 0
 
 private fun releasePlayer() {
-    try { if (previewPlayer?.isPlaying == true) previewPlayer?.stop() } catch (_: Throwable) {}
-    try { previewPlayer?.release() } catch (_: Throwable) {}
-    previewPlayer = null
-    previewPath = null
+    synchronized(playerLock) {
+        try {
+            previewPlayer?.stop()
+        } catch (_: Throwable) {}
+        try {
+            previewPlayer?.release()
+        } catch (_: Throwable) {}
+        previewPlayer = null
+        previewPath = null
+        pendingSeekMs = 0
+    }
 }
 
 @Suppress("UNUSED")
@@ -41,9 +50,10 @@ val videoVoicePlugin = plugin {
             val args = rawArgs.asDelegate()
             val inputPath: String by args.string()
             try {
-                val outFile = File(appInfo.dataDir, "cache/videovm_${System.currentTimeMillis()}.ogg")
-                outFile.parentFile?.mkdirs()
-                val result = convertVideoToOggOpus(inputPath, outFile)
+                val cacheDir = File(appInfo.dataDir, "cache")
+                cacheDir.mkdirs()
+                val outFile = File(cacheDir, "videovm_${System.currentTimeMillis()}.ogg")
+                val result = convertMediaToOggOpus(inputPath, outFile, cacheDir)
                 JSONObject().apply {
                     put("ok", true)
                     put("path", outFile.absolutePath)
@@ -62,29 +72,53 @@ val videoVoicePlugin = plugin {
             val args = rawArgs.asDelegate()
             val path: String by args.string()
             synchronized(playerLock) {
-                if (previewPlayer != null && previewPath == path) {
-                    if (!previewPlayer!!.isPlaying) previewPlayer!!.start()
-                    "playing"
-                } else {
-                    releasePlayer()
-                    previewPlayer = MediaPlayer()
-                    previewPlayer!!.setDataSource(path)
-                    previewPlayer!!.prepare()
-                    previewPlayer!!.setOnCompletionListener {
-                        synchronized(playerLock) {
-                            try { it.seekTo(0) } catch (_: Throwable) {}
+                try {
+                    if (previewPlayer != null && previewPath == path) {
+                        if (pendingSeekMs > 0) {
+                            val dur = max(0, previewPlayer!!.duration)
+                            previewPlayer!!.seekTo(pendingSeekMs.coerceIn(0, dur))
+                            pendingSeekMs = 0
                         }
+                        if (!previewPlayer!!.isPlaying) {
+                            previewPlayer!!.start()
+                        }
+                        "playing"
+                    } else {
+                        try { previewPlayer?.stop() } catch (_: Throwable) {}
+                        try { previewPlayer?.release() } catch (_: Throwable) {}
+                        val mp = MediaPlayer()
+                        mp.setDataSource(path)
+                        mp.prepare()
+                        if (pendingSeekMs > 0) {
+                            val dur = max(0, mp.duration)
+                            mp.seekTo(pendingSeekMs.coerceIn(0, dur))
+                            pendingSeekMs = 0
+                        }
+                        mp.setOnCompletionListener { player ->
+                            synchronized(playerLock) {
+                                try {
+                                    player.seekTo(0)
+                                } catch (_: Throwable) {}
+                            }
+                        }
+                        mp.start()
+                        previewPlayer = mp
+                        previewPath = path
+                        "playing"
                     }
-                    previewPlayer!!.start()
-                    previewPath = path
-                    "playing"
+                } catch (e: Throwable) {
+                    "error:${e.message ?: e.javaClass.simpleName}"
                 }
             }
         }
 
-        registerNativeMethod("${manifest.id}.pausePreview") {
+        registerNativeMethod("${manifest.id}.pausePreview") { _ ->
             synchronized(playerLock) {
-                if (previewPlayer?.isPlaying == true) previewPlayer?.pause()
+                try {
+                    if (previewPlayer?.isPlaying == true) {
+                        previewPlayer?.pause()
+                    }
+                } catch (_: Throwable) {}
                 "paused"
             }
         }
@@ -92,55 +126,50 @@ val videoVoicePlugin = plugin {
         registerNativeMethod("${manifest.id}.seekPreview") { rawArgs ->
             val args = rawArgs.asDelegate()
             val posStr: String by args.string()
+            val targetMs = max(0, posStr.toIntOrNull() ?: 0)
             synchronized(playerLock) {
-                val ms = posStr.toIntOrNull() ?: 0
-                previewPlayer?.let {
-                    it.seekTo(ms.coerceIn(0, max(0, it.duration)))
+                try {
+                    val mp = previewPlayer
+                    if (mp != null) {
+                        val dur = max(0, mp.duration)
+                        mp.seekTo(targetMs.coerceIn(0, dur))
+                        pendingSeekMs = 0
+                    } else {
+                        pendingSeekMs = targetMs
+                    }
+                } catch (_: Throwable) {
+                    pendingSeekMs = targetMs
                 }
                 "seeked"
             }
         }
 
-        registerNativeMethod("${manifest.id}.stopPreview") {
-            synchronized(playerLock) {
-                releasePlayer()
-                "stopped"
-            }
+        registerNativeMethod("${manifest.id}.stopPreview") { _ ->
+            releasePlayer()
+            "stopped"
         }
 
-        registerNativeMethod("${manifest.id}.getPreviewState") {
+        registerNativeMethod("${manifest.id}.getPreviewState") { _ ->
             synchronized(playerLock) {
                 try {
+                    val mp = previewPlayer
+                    val playing = mp?.isPlaying == true
+                    val pos = if (mp != null) max(0, mp.currentPosition) else pendingSeekMs
+                    val dur = if (mp != null) max(0, mp.duration) else 0
                     JSONObject().apply {
-                        put("playing", previewPlayer?.isPlaying == true)
-                        put("positionMs", previewPlayer?.currentPosition ?: 0)
-                        put("durationMs", previewPlayer?.duration ?: 0)
+                        put("playing", playing)
+                        put("positionMs", pos)
+                        put("durationMs", dur)
                     }.toString()
                 } catch (_: Throwable) {
-                    JSONObject().apply {
-                        put("playing", false)
-                        put("positionMs", 0)
-                        put("durationMs", 0)
-                    }.toString()
+                    "{\"playing\":false,\"positionMs\":0,\"durationMs\":0}"
                 }
             }
-        }
-
-        registerNativeMethod("${manifest.id}.isPreviewPlaying") {
-            synchronized(playerLock) {
-                try {
-                    previewPlayer?.isPlaying == true
-                } catch (_: Throwable) {
-                    false
-                }
-            }.toString()
         }
     }
 
     stop {
-        synchronized(playerLock) {
-            releasePlayer()
-        }
+        releasePlayer()
     }
 }
 
@@ -149,45 +178,45 @@ private data class ConvertResult(
     val waveformBase64: String
 )
 
-private fun convertVideoToOggOpus(inputUriOrPath: String, outFile: File): ConvertResult {
+private fun resolveContentUriToTemp(uriStr: String, cacheDir: File): File {
+    val app = Class.forName("android.app.ActivityThread")
+        .getMethod("currentApplication")
+        .invoke(null) as? Application
+        ?: throw IllegalStateException("Cannot access Application context for content:// URI")
+    val uri = Uri.parse(uriStr)
+    val tempFile = File(cacheDir, "videovm_in_${System.currentTimeMillis()}.tmp")
+    app.contentResolver.openInputStream(uri)?.use { input ->
+        FileOutputStream(tempFile).use { output ->
+            input.copyTo(output)
+        }
+    } ?: throw IllegalStateException("Unable to read selected file")
+    return tempFile
+}
+
+private fun convertMediaToOggOpus(inputUriOrPath: String, outFile: File, cacheDir: File): ConvertResult {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
         throw IllegalStateException("Android 10+ (API 29+) is required for native OGG/Opus muxing")
     }
 
-    val cleanPath = if (inputUriOrPath.startsWith("file://")) {
-        Uri.parse(inputUriOrPath).path ?: inputUriOrPath.removePrefix("file://")
-    } else {
-        inputUriOrPath
+    var tempInputFile: File? = null
+    val cleanPath = when {
+        inputUriOrPath.startsWith("content://") -> {
+            tempInputFile = resolveContentUriToTemp(inputUriOrPath, cacheDir)
+            tempInputFile.absolutePath
+        }
+        inputUriOrPath.startsWith("file://") -> {
+            Uri.parse(inputUriOrPath).path ?: inputUriOrPath.removePrefix("file://")
+        }
+        else -> inputUriOrPath
     }
 
     val extractor = MediaExtractor()
     var decoder: MediaCodec? = null
     var encoder: MediaCodec? = null
     var muxer: MediaMuxer? = null
-    var tempInputFile: File? = null
 
     try {
-        if (inputUriOrPath.startsWith("content://")) {
-            val application = Class.forName("android.app.ActivityThread")
-                .getMethod("currentApplication")
-                .invoke(null) as? android.app.Application
-                ?: throw IllegalStateException("Unable to access Android application")
-            val cacheDir = File(application.applicationInfo.dataDir, "cache")
-            if (!cacheDir.exists() && !cacheDir.mkdirs()) {
-                throw IllegalStateException("Unable to create cache directory")
-            }
-            tempInputFile = File.createTempFile("videovm_input_", ".tmp", cacheDir)
-            val inputStream = application.contentResolver.openInputStream(Uri.parse(inputUriOrPath))
-                ?: throw IllegalStateException("Unable to open selected content URI")
-            inputStream.use { source ->
-                FileOutputStream(tempInputFile!!).use { destination ->
-                    source.copyTo(destination)
-                }
-            }
-            extractor.setDataSource(tempInputFile!!.absolutePath)
-        } else {
-            extractor.setDataSource(cleanPath)
-        }
+        extractor.setDataSource(cleanPath)
 
         var audioTrackIndex = -1
         var inputFormat: MediaFormat? = null
