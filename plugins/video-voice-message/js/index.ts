@@ -39,27 +39,40 @@ let findByNameFn: any = null
 const patches: Array<() => void> = []
 let showErrorModalFn: ((msg: string) => void) | null = null
 
+const firstArg = (fnArgs: any[]) => (Array.isArray(fnArgs[0]) ? fnArgs[0][0] : fnArgs[0])
+const recordChatChannel = (cid: unknown) => {
+  if (typeof cid === 'string' && /^\d{17,21}$/.test(cid)) {
+    lastRenderedChatChannelId = cid
+    lastRenderedChatChannelAt = Date.now()
+  }
+}
+
 function hookChatChannelProps(componentNames: string[]) {
   const findByName = findByNameFn
   if (typeof findByName !== 'function') return
   for (const name of componentNames) {
     try {
       const mod = findByName(name, false)
-      if (mod && typeof mod.type === 'function') {
-        const unpatch = valenced.patcher.before(mod, 'type', (...fnArgs: any[]) => {
-          try {
-            const first = fnArgs[0]
-            const props = Array.isArray(first) ? first[0] : first
-            if (!props || typeof props !== 'object') return
-            const cid = props.channelId ?? props.channel?.id ?? props.threadId ?? props.chatChannelId
-            if (typeof cid === 'string' && /^\\d{17,21}$/.test(cid)) {
-              lastRenderedChatChannelId = cid
-              lastRenderedChatChannelAt = Date.now()
-            }
-          } catch {}
-        })
-        if (typeof unpatch === 'function') patches.push(unpatch)
+      let patchTarget: any = null
+      let patchMethod = ''
+      if (typeof mod?.type === 'function') {
+        patchTarget = mod
+        patchMethod = 'type'
+      } else if (typeof mod?.type?.type === 'function') {
+        patchTarget = mod.type
+        patchMethod = 'type'
+      } else if (typeof mod?.type?.render === 'function') {
+        patchTarget = mod.type
+        patchMethod = 'render'
       }
+      if (!patchTarget) continue
+      const unpatch = valenced.patcher.before(patchTarget, patchMethod, (...fnArgs: any[]) => {
+        try {
+          const props = firstArg(fnArgs)
+          recordChatChannel(props?.channelId ?? props?.channel?.id ?? props?.threadId ?? props?.chatChannelId)
+        } catch {}
+      })
+      if (typeof unpatch === 'function') patches.push(unpatch)
     } catch {}
   }
 }
@@ -691,7 +704,10 @@ function VoiceVmOverlay() {
           React.createElement(
             Text,
             { style: { color: '#949ba4', fontSize: 12, textAlign: 'center', marginTop: 2, marginBottom: 14 } },
-            'Choose a file to convert',
+            (() => {
+              const ch = ChannelStore?.getChannel?.(targetChannelId)
+              return ch?.name ? 'Target: #' + ch.name : 'Target: DM / Group'
+            })(),
           ),
           React.createElement(
             Pressable,
@@ -1054,6 +1070,7 @@ export default plugin({
     const { cleanup, jsonStorage } = ctx
     activeStorage = jsonStorage
     const { getModules, filters } = valenced.modules.finders
+    const findByProps = valenced.modules?.finders?.findByProps
     const { withProps, createFilterGenerator } = filters
     const { after } = valenced.patcher
     findByNameFn = valenced.modules?.finders?.findByName || null
@@ -1069,6 +1086,7 @@ export default plugin({
       'ChannelTextArea',
       'Chat',
       'MessagesConnected',
+      'VoiceChannelChat',
     ])
 
     try {
@@ -1085,7 +1103,17 @@ export default plugin({
     cleanup(getModules(withProps('can', 'computePermissions'), (m: any) => { PermissionStore = m }, { max: 1 }))
     cleanup(getModules(withProps('SEND_VOICE_MESSAGES', 'SEND_MESSAGES'), (m: any) => { DiscordPermissions = m }, { max: 1 }))
     cleanup(getModules(withProps('get', 'post', 'patch', 'del'), (m: any) => { RestAPI = m }, { max: 1 }))
-    cleanup(getModules(withProps('getPendingReply'), (m: any) => { PendingReplyStore = m }, { max: 1 }))
+    const pendingReplyStore = typeof findByProps === 'function' ? findByProps('getPendingReply') : null
+    PendingReplyStore = pendingReplyStore
+    if (typeof pendingReplyStore?.getPendingReply === 'function') {
+      const unpatch = valenced.patcher.before(pendingReplyStore, 'getPendingReply', (...fnArgs: any[]) => recordChatChannel(firstArg(fnArgs)))
+      if (typeof unpatch === 'function') patches.push(unpatch)
+    }
+    const UploadAttachmentStore = typeof findByProps === 'function' ? findByProps('getUploads', 'getUpload') : null
+    if (typeof UploadAttachmentStore?.getUploads === 'function') {
+      const unpatch = valenced.patcher.before(UploadAttachmentStore, 'getUploads', (...fnArgs: any[]) => recordChatChannel(firstArg(fnArgs)))
+      if (typeof unpatch === 'function') patches.push(unpatch)
+    }
     cleanup(getModules(withProps('dispatch', 'subscribe', 'register'), (m: any) => {
       FluxDispatcher = m
       const onCh = (action: any) => {
