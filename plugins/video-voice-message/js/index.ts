@@ -853,7 +853,7 @@ function extractChannelIdFromTreeOrFiber(node: any): string {
     if (!current || typeof current !== 'object' || depth > 6) return ''
     const p = current.props
     const cid = p?.channelId ?? p?.channel?.id
-    if (cid != null && /^\\d{17,21}$/.test(String(cid))) return String(cid)
+    if (cid != null && /^\d{17,21}$/.test(String(cid))) return String(cid)
     if (Array.isArray(p?.children)) {
       for (const child of p.children) {
         const found = walkDown(child, depth + 1)
@@ -875,7 +875,7 @@ function extractChannelIdFromTreeOrFiber(node: any): string {
     for (const p of candidates) {
       if (!p || typeof p !== 'object') continue
       const cid = p.channelId ?? p.channel?.id ?? p.threadId ?? p.chatChannelId
-      if (typeof cid === 'string' && /^\\d{17,21}$/.test(cid)) return cid
+      if (typeof cid === 'string' && /^\d{17,21}$/.test(cid)) return cid
     }
     fiber = fiber.return
     steps++
@@ -1043,17 +1043,20 @@ export default plugin({
       FluxDispatcher = m
       const onCh = (action: any) => {
         const channelId = String(action?.channelId || '')
-        if (/^\\d{17,21}$/.test(channelId)) lastSeenChannelId = channelId
-        if (action?.type === 'CHANNEL_SELECT') renderedChannelId = ''
+        if (/^\d{17,21}$/.test(channelId)) lastSeenChannelId = channelId
+      }
+      const onChannelSelect = (action: any) => {
+        renderedChannelId = ''
+        onCh(action)
       }
       try {
         m.subscribe('LOAD_MESSAGES_SUCCESS', onCh)
-        m.subscribe('CHANNEL_SELECT', onCh)
+        m.subscribe('CHANNEL_SELECT', onChannelSelect)
         m.subscribe('VOICE_CHANNEL_SELECT', onCh)
         m.subscribe('ACK_MESSAGES', onCh)
         cleanup(() => {
           try { m.unsubscribe('LOAD_MESSAGES_SUCCESS', onCh) } catch {}
-          try { m.unsubscribe('CHANNEL_SELECT', onCh) } catch {}
+          try { m.unsubscribe('CHANNEL_SELECT', onChannelSelect) } catch {}
           try { m.unsubscribe('VOICE_CHANNEL_SELECT', onCh) } catch {}
           try { m.unsubscribe('ACK_MESSAGES', onCh) } catch {}
         })
