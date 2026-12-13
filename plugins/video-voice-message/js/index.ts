@@ -403,17 +403,17 @@ function VoiceVmOverlay(props: any) {
     shape({ width: 3, height: 12, borderRadius: 1.5, backgroundColor: '#ffffff' }),
   )
   const crossIcon = () => React.createElement(RN.View, { style: { width: 16, height: 16, alignItems: 'center', justifyContent: 'center' } },
-    shape({ position: 'absolute', width: 13, height: 2, borderRadius: 1, backgroundColor: '#ffffff', transform: [{ rotate: '45deg' }] }),
+    shape({ position: 'absolute', width: 14, height: 2, borderRadius: 1, backgroundColor: '#ffffff', transform: [{ rotate: '45deg' }] }),
     shape({ position: 'absolute', width: 13, height: 2, borderRadius: 1, backgroundColor: '#ffffff', transform: [{ rotate: '-45deg' }] }),
   )
-  const sendIcon = () => shape({ width: 10, height: 10, borderTopWidth: 2.2, borderRightWidth: 2.2, borderColor: '#ffffff', transform: [{ rotate: '45deg' }], marginLeft: -3 })
+  const sendIcon = () => shape({ width: 10, height: 10, borderTopWidth: 2.5, borderRightWidth: 2.5, borderColor: '#ffffff', transform: [{ rotate: '45deg' }], marginRight: 3 })
   const videoIcon = () => React.createElement(RN.View, { style: { flexDirection: 'row', alignItems: 'center' } },
     shape({ width: 14, height: 10, borderRadius: 2, borderWidth: 1.6, borderColor: '#ffffff' }),
-    shape({ width: 0, height: 0, borderTopWidth: 4, borderBottomWidth: 4, borderLeftWidth: 5, borderTopColor: 'transparent', borderBottomColor: 'transparent', borderLeftColor: '#ffffff', marginLeft: 2 }),
+    shape({ width: 0, height: 0, borderTopWidth: 3, borderBottomWidth: 3, borderLeftWidth: 4, borderTopColor: 'transparent', borderBottomColor: 'transparent', borderLeftColor: '#ffffff', marginLeft: 2 }),
   )
   const micIcon = () => React.createElement(RN.View, { style: { alignItems: 'center', justifyContent: 'center', width: 16, height: 18 } },
     shape({ width: 8, height: 12, borderRadius: 4, borderWidth: 1.6, borderColor: '#ffffff' }),
-    shape({ width: 12, height: 5, borderBottomWidth: 1.6, borderLeftWidth: 1.6, borderRightWidth: 1.6, borderColor: '#ffffff', borderBottomLeftRadius: 6, borderBottomRightRadius: 6, marginTop: -1 }),
+    shape({ width: 10, height: 2, borderRadius: 1, backgroundColor: '#ffffff', marginTop: 2 }),
   )
 
   const optionButton = (label: string, iconNode: any, onPress: () => void, disabled = false) =>
@@ -487,7 +487,7 @@ function VoiceVmOverlay(props: any) {
     const sourceIndex = Math.floor(index * (waveform.length || 1) / 28)
     const magnitude = waveform.length ? waveform[sourceIndex] : 90
     const height = Math.max(5, Math.min(31, Math.round((magnitude / 255) * 31)))
-    const isPlayed = playing && index <= Math.floor(playbackProgress * 28)
+    const isPlayed = index <= Math.floor(playbackProgress * 28)
     return React.createElement(RN.View, {
       key: `wave-${index}`,
       style: { width: 2.5, height: Math.min(18, height), borderRadius: 3, backgroundColor: isPlayed ? '#ffffff' : 'rgba(255, 255, 255, 0.30)', marginHorizontal: 1 },
