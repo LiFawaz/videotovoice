@@ -93,6 +93,42 @@ val videoVoicePlugin = plugin {
             "stopped"
         }
 
+        registerNativeMethod("${manifest.id}.getPreviewState") {
+            synchronized(previewLock) {
+                val player = previewPlayer
+                if (player == null) {
+                    JSONObject().apply {
+                        put("playing", false)
+                        put("positionMs", 0)
+                        put("durationMs", 0)
+                    }.toString()
+                } else {
+                    try {
+                        val isPlaying = player.isPlaying
+                        if (!isPlaying) {
+                            JSONObject().apply {
+                                put("playing", false)
+                                put("positionMs", 0)
+                                put("durationMs", 0)
+                            }.toString()
+                        } else {
+                            JSONObject().apply {
+                                put("playing", true)
+                                put("positionMs", max(0, player.currentPosition))
+                                put("durationMs", max(0, player.duration))
+                            }.toString()
+                        }
+                    } catch (_: Throwable) {
+                        JSONObject().apply {
+                            put("playing", false)
+                            put("positionMs", 0)
+                            put("durationMs", 0)
+                        }.toString()
+                    }
+                }
+            }
+        }
+
         registerNativeMethod("${manifest.id}.isPreviewPlaying") {
             synchronized(previewLock) {
                 try {
