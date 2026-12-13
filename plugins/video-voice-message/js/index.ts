@@ -206,10 +206,9 @@ function VoiceVmOverlay(props: any) {
   const [targetChannelId, setTargetChannelId] = React.useState('')
   const [busy, setBusy] = React.useState(false)
   const [preview, setPreview] = React.useState<any>(null)
-  const [playing, setPlaying] = React.useState(false)
-  const [playbackProgress, setPlaybackProgress] = React.useState(0)
-  const [elapsedSecs, setElapsedSecs] = React.useState(0)
-  const [hasPreviewStarted, setHasPreviewStarted] = React.useState(false)
+  const [isPlaying, setIsPlaying] = React.useState(false)
+  const [currentPosMs, setCurrentPosMs] = React.useState(0)
+  const pausedPosMsRef = React.useRef(0)
   const [waveformWidth, setWaveformWidth] = React.useState(0)
   const pollRef = React.useRef<any>(null)
   const storage = props?.storage || activeStorage
@@ -234,7 +233,7 @@ function VoiceVmOverlay(props: any) {
   }, [])
 
   React.useEffect(() => {
-    if (!playing || !preview?.path) {
+    if (!isPlaying || !preview?.path) {
       if (pollRef.current) clearInterval(pollRef.current)
       pollRef.current = null
       return
@@ -245,34 +244,30 @@ function VoiceVmOverlay(props: any) {
         const state = typeof rawState === 'string' ? JSON.parse(rawState || '{}') : rawState
         if (state?.playing) {
           const positionMs = Math.max(0, Number(state.positionMs) || 0)
-          const durationMs = Math.max(0, Number(state.durationMs) || 0)
-          setElapsedSecs(Math.floor(positionMs / 1000))
-          setPlaybackProgress(durationMs > 0 ? Math.min(1, positionMs / durationMs) : 0)
+          if (!(positionMs === 0 && pausedPosMsRef.current > 300)) {
+            setCurrentPosMs(positionMs)
+            pausedPosMsRef.current = positionMs
+          }
         } else {
-          setPlaying(false)
-          setPlaybackProgress(0)
-          setElapsedSecs(0)
-          setHasPreviewStarted(false)
+          setIsPlaying(false)
+          setCurrentPosMs(0)
+          pausedPosMsRef.current = 0
         }
       } catch {
-        setPlaying(false)
-        setPlaybackProgress(0)
-        setElapsedSecs(0)
-        setHasPreviewStarted(false)
+        setIsPlaying(false)
       }
     }, 150)
     return () => {
       if (pollRef.current) clearInterval(pollRef.current)
       pollRef.current = null
     }
-  }, [playing, preview?.path])
+  }, [isPlaying, preview?.path])
 
   const closeOverlay = async () => {
     try { await callNativeMethod('com.lifawaz.videovoicemessage.stopPreview', []) } catch {}
-    setPlaying(false)
-    setPlaybackProgress(0)
-    setElapsedSecs(0)
-    setHasPreviewStarted(false)
+    setIsPlaying(false)
+    setCurrentPosMs(0)
+    pausedPosMsRef.current = 0
     setVisible(false)
     setBusy(false)
     setPreview(null)
@@ -295,9 +290,8 @@ function VoiceVmOverlay(props: any) {
         displayName: String(media.displayName || 'voice-message.ogg'),
       }
       setPreview(nextPreview)
-      setHasPreviewStarted(false)
-      setPlaybackProgress(0)
-      setElapsedSecs(0)
+      setCurrentPosMs(0)
+      pausedPosMsRef.current = 0
       if (getSettings(storage).confirmSend === false) {
         await uploadAndSendOgg(parsed, targetChannelId)
         showToast('SENT', 'Voice message sent!')
@@ -344,18 +338,19 @@ function VoiceVmOverlay(props: any) {
   const togglePreview = async () => {
     if (!preview?.path) return
     try {
-      if (playing) {
+      if (isPlaying) {
         await callNativeMethod('com.lifawaz.videovoicemessage.pausePreview', [])
-        setPlaying(false)
+        pausedPosMsRef.current = currentPosMs
+        setIsPlaying(false)
+        if (pollRef.current) clearInterval(pollRef.current)
+        pollRef.current = null
       } else {
+        setCurrentPosMs(pausedPosMsRef.current)
         await callNativeMethod('com.lifawaz.videovoicemessage.playPreview', [preview.path])
-        setHasPreviewStarted(true)
-        setPlaying(true)
+        setIsPlaying(true)
       }
     } catch (err: any) {
-      setPlaying(false)
-      setPlaybackProgress(0)
-      setElapsedSecs(0)
+      setIsPlaying(false)
       showToast('PREVIEW', String(err?.message || 'Unable to play preview'))
     }
   }
@@ -364,10 +359,9 @@ function VoiceVmOverlay(props: any) {
     try { await callNativeMethod('com.lifawaz.videovoicemessage.stopPreview', []) } catch {}
     setVisible(false)
     setPreview(null)
-    setPlaying(false)
-    setPlaybackProgress(0)
-    setElapsedSecs(0)
-    setHasPreviewStarted(false)
+    setIsPlaying(false)
+    setCurrentPosMs(0)
+    pausedPosMsRef.current = 0
     setMode('chooser')
   }
 
@@ -379,10 +373,9 @@ function VoiceVmOverlay(props: any) {
       await callNativeMethod('com.lifawaz.videovoicemessage.stopPreview', [])
       setVisible(false)
       setPreview(null)
-      setPlaying(false)
-      setPlaybackProgress(0)
-      setElapsedSecs(0)
-      setHasPreviewStarted(false)
+      setIsPlaying(false)
+      setCurrentPosMs(0)
+      pausedPosMsRef.current = 0
       setMode('chooser')
       showToast('UPLOAD', 'Uploading voice message...')
       await uploadAndSendOgg(preview, targetChannelId)
@@ -407,14 +400,15 @@ function VoiceVmOverlay(props: any) {
     shape({ position: 'absolute', width: 14, height: 2, borderRadius: 1, backgroundColor: '#ffffff', transform: [{ rotate: '-45deg' }] }),
   )
   const sendIcon = () => shape({ width: 10, height: 10, borderTopWidth: 2.5, borderRightWidth: 2.5, borderColor: '#ffffff', transform: [{ rotate: '45deg' }], marginRight: 3 })
-  const videoIcon = () => React.createElement(
-    RN.View,
-    { style: { width: 18, height: 13, borderRadius: 3.5, borderWidth: 1.6, borderColor: '#ffffff', alignItems: 'center', justifyContent: 'center' } },
-    shape({ width: 0, height: 0, borderTopWidth: 3.5, borderBottomWidth: 3.5, borderLeftWidth: 6, borderTopColor: 'transparent', borderBottomColor: 'transparent', borderLeftColor: '#ffffff', marginLeft: 1 }),
+  const cameraIcon = (color: string) => React.createElement(RN.View, { style: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center' } },
+    shape({ width: 13, height: 10, borderRadius: 2.5, backgroundColor: color }),
+    shape({ width: 0, height: 0, marginLeft: 1.5, borderTopWidth: 3.5, borderBottomWidth: 3.5, borderRightWidth: 5, borderTopColor: 'transparent', borderBottomColor: 'transparent', borderRightColor: color }),
   )
-  const micIcon = () => React.createElement(RN.View, { style: { alignItems: 'center', justifyContent: 'center', width: 16, height: 18 } },
-    shape({ width: 8, height: 12, borderRadius: 4, borderWidth: 1.6, borderColor: '#ffffff' }),
-    shape({ width: 10, height: 2, borderRadius: 1, backgroundColor: '#ffffff', marginTop: 2 }),
+  const micIcon = () => React.createElement(RN.View, { style: { width: 18, height: 18, alignItems: 'center', justifyContent: 'center' } },
+    shape({ width: 7, height: 10, borderRadius: 3.5, backgroundColor: '#ffffff' }),
+    shape({ width: 13, height: 7, marginTop: -5, borderBottomLeftRadius: 7, borderBottomRightRadius: 7, borderWidth: 1.6, borderTopWidth: 0, borderColor: '#ffffff' }),
+    shape({ width: 1.8, height: 2.5, backgroundColor: '#ffffff' }),
+    shape({ width: 8, height: 1.8, borderRadius: 1, backgroundColor: '#ffffff' }),
   )
 
   const optionButton = (label: string, iconNode: any, onPress: () => void, disabled = false) =>
@@ -484,11 +478,12 @@ function VoiceVmOverlay(props: any) {
   )
 
   const waveform = preview ? base64ToUint8Array(preview.waveform) : new Uint8Array(0)
+  const progress = preview?.durationSecs > 0 ? Math.min(1, currentPosMs / (preview.durationSecs * 1000)) : 0
   const bars = Array.from({ length: 28 }, (_unused, index) => {
     const sourceIndex = Math.floor(index * (waveform.length || 1) / 28)
     const magnitude = waveform.length ? waveform[sourceIndex] : 90
     const height = Math.max(5, Math.min(31, Math.round((magnitude / 255) * 31)))
-    const isPlayed = index <= Math.floor(playbackProgress * 28)
+    const isPlayed = (currentPosMs > 0 || isPlaying) && index < Math.floor(progress * 28)
     return React.createElement(RN.View, {
       key: `wave-${index}`,
       style: { width: 2.5, height: Math.min(18, height), borderRadius: 3, backgroundColor: isPlayed ? '#ffffff' : 'rgba(255, 255, 255, 0.30)', marginHorizontal: 1 },
@@ -543,7 +538,7 @@ function VoiceVmOverlay(props: any) {
           React.createElement(
             RN.View,
             { style: { flexDirection: 'row', alignItems: 'center', minWidth: 0 } },
-            React.createElement(RN.Text, { style: { color: '#ffffff', fontSize: 13, fontWeight: '700', marginRight: 7, fontVariant: ['tabular-nums'] } }, formatDuration(hasPreviewStarted ? elapsedSecs : preview?.durationSecs)),
+            React.createElement(RN.Text, { style: { color: '#ffffff', fontSize: 13, fontWeight: '700', marginRight: 7, fontVariant: ['tabular-nums'] } }, formatDuration(currentPosMs > 0 || isPlaying ? Math.floor(currentPosMs / 1000) : preview?.durationSecs)),
             React.createElement(
       RN.Pressable,
       {
@@ -553,9 +548,8 @@ function VoiceVmOverlay(props: any) {
           const locationX = Number(event?.nativeEvent?.locationX) || 0
           const ratio = Math.max(0, Math.min(1, locationX / waveformWidth))
           const targetMs = Math.floor(ratio * (preview.durationSecs * 1000))
-          setPlaybackProgress(ratio)
-          setElapsedSecs(Math.floor(targetMs / 1000))
-          setHasPreviewStarted(true)
+          setCurrentPosMs(targetMs)
+          pausedPosMsRef.current = targetMs
           void callNativeMethod('com.lifawaz.videovoicemessage.seekPreview', [String(targetMs)]).catch(() => {})
         },
         style: { flex: 1, height: 20, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
@@ -589,9 +583,10 @@ function wrapWithChatButton(tree: any, React: any, RN: any, storage: any) {
     if (!View) return tree
     const showButton = getSettings(storage).showChatButton !== false && !!Pressable && !!Text
 
-    const iconEl = VideoIconComp
-      ? React.createElement(VideoIconComp, { size: 'md', color: 'interactive-normal', style: { width: 22, height: 22, tintColor: '#b5bac1' } })
-      : null
+    const iconEl = React.createElement(RN.View, { style: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center' } },
+      React.createElement(RN.View, { style: { width: 13, height: 10, borderRadius: 2.5, backgroundColor: '#b5bac1' } }),
+      React.createElement(RN.View, { style: { width: 0, height: 0, marginLeft: 1.5, borderTopWidth: 3.5, borderBottomWidth: 3.5, borderRightWidth: 5, borderTopColor: 'transparent', borderBottomColor: 'transparent', borderRightColor: '#b5bac1' } }),
+    )
 
     const btn = showButton ? React.createElement(
       Pressable,
@@ -700,10 +695,7 @@ export default plugin({
     const { withProps, createFilterGenerator } = filters
     const { after } = valenced.patcher
 
-    try {
-      const lookupGeneratedIconComponent = valenced.discord?.utils?.lookupGeneratedIconComponent
-      VideoIconComp = valenced.discord?.utils?.lookupGeneratedIconComponent?.('VideoIcon') || lookupGeneratedIconComponent?.('FilmIcon')
-    } catch {}
+    VideoIconComp = null
     cleanup(getModules(withProps('getVoiceChannelId', 'getChannelId'), (m: any) => { SelectedChannelStore = m }, { max: 1 }))
     cleanup(getModules(withProps('get', 'post', 'patch', 'del'), (m: any) => { RestAPI = m }, { max: 1 }))
     cleanup(getModules(withProps('getPendingReply'), (m: any) => { PendingReplyStore = m }, { max: 1 }))
