@@ -280,8 +280,8 @@
         },
         "2.2.1": {
           "url": "https://lifawaz.github.io/videotovoice/pool/com.lifawaz.videovoicemessage@2.2.1.zip",
-          "sha256": "e6461d45f8287cdb077117307d21c73d8c1a55532e41df9d936d0bb6ac511542",
-          "size": 21843,
+          "sha256": "188967c9ab783fda4873aee1b2a533f2baa543ac897e1db8650ccbea97b1ada0",
+          "size": 21829,
           "dependencies": {
             "valenced.api": {
               "version": ">=1 <2"
