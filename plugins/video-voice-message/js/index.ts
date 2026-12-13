@@ -18,6 +18,9 @@ interface PreviewData {
 
 let RestAPI: any = null
 let SelectedChannelStore: any = null
+let ChannelStore: any = null
+let PermissionStore: any = null
+let DiscordPermissions: any = null
 let PendingReplyStore: any = null
 let FluxDispatcher: any = null
 let FileModule: any = null
@@ -53,8 +56,30 @@ function getCurrentChannelId(override?: string): string {
     store?.getCurrentlySelectedChannelId?.() ||
     store?.getLastSelectedChannelId?.() ||
     lastSeenChannelId ||
+    store?.getVoiceChannelId?.() ||
     ''
   )
+}
+
+function checkVoiceMessagePermission(channelId: string): string | null {
+  const ch = ChannelStore?.getChannel?.(channelId)
+  if (ch?.guild_id && PermissionStore?.can && DiscordPermissions) {
+    if (DiscordPermissions.SEND_MESSAGES && !PermissionStore.can(DiscordPermissions.SEND_MESSAGES, ch)) {
+      return 'No permission to send messages in this channel'
+    }
+    if (DiscordPermissions.ATTACH_FILES && !PermissionStore.can(DiscordPermissions.ATTACH_FILES, ch)) {
+      return 'No permission to attach files in this channel'
+    }
+    if (DiscordPermissions.SEND_VOICE_MESSAGES && !PermissionStore.can(DiscordPermissions.SEND_VOICE_MESSAGES, ch)) {
+      return 'No permission to send voice messages in this channel'
+    }
+  }
+  return null
+}
+
+function isPermissionError(err: any): boolean {
+  return err?.status === 403 || err?.body?.code === 50013 ||
+    String(err?.body?.message || err?.message || '').toLowerCase().includes('permission')
 }
 
 function getVideoPicker() {
@@ -333,11 +358,17 @@ function VoiceVmOverlay() {
 
   React.useEffect(() => {
     openChooserFn = (chOverride?: string) => {
+      const chId = getCurrentChannelId(chOverride)
+      const permErr = checkVoiceMessagePermission(chId)
+      if (permErr) {
+        showToast('NOPERM', permErr)
+        return
+      }
       if (isBusy) {
         showToast('BUSY', 'Already converting...')
         return
       }
-      setTargetChannelId(getCurrentChannelId(chOverride))
+      setTargetChannelId(chId)
       setChooserVisible(true)
     }
     return () => {
@@ -412,7 +443,9 @@ function VoiceVmOverlay() {
         setPreviewData(nextPreview)
       }
     } catch (err: any) {
-      showToast('ERR', String(err?.message || 'Conversion failed'))
+      showToast('ERR', isPermissionError(err)
+        ? 'No permission to send voice messages in this channel'
+        : String(err?.message || 'Conversion failed'))
     } finally {
       isBusy = false
     }
@@ -504,11 +537,15 @@ function VoiceVmOverlay() {
     isBusy = true
     try {
       if (!chId) throw new Error('Open a chat channel first')
+      const permErr = checkVoiceMessagePermission(chId)
+      if (permErr) throw new Error(permErr)
       await resetAll()
       await uploadAndSendVoiceMessage(snap, chId)
       showToast('SENT', 'Voice message sent!')
     } catch (err: any) {
-      showToast('ERR', String(err?.message || 'Failed to send voice message'))
+      showToast('ERR', isPermissionError(err)
+        ? 'No permission to send voice messages in this channel'
+        : String(err?.message || 'Failed to send voice message'))
     } finally {
       isBusy = false
     }
@@ -903,6 +940,9 @@ export default plugin({
         SelectedChannelStore = m
       }
     }))
+    cleanup(getModules(withProps('getChannel', 'hasChannel'), (m: any) => { ChannelStore = m }, { max: 1 }))
+    cleanup(getModules(withProps('can', 'computePermissions'), (m: any) => { PermissionStore = m }, { max: 1 }))
+    cleanup(getModules(withProps('SEND_VOICE_MESSAGES', 'SEND_MESSAGES'), (m: any) => { DiscordPermissions = m }, { max: 1 }))
     cleanup(getModules(withProps('get', 'post', 'patch', 'del'), (m: any) => { RestAPI = m }, { max: 1 }))
     cleanup(getModules(withProps('getPendingReply'), (m: any) => { PendingReplyStore = m }, { max: 1 }))
     cleanup(getModules(withProps('dispatch', 'subscribe', 'register'), (m: any) => {
@@ -913,9 +953,11 @@ export default plugin({
       try {
         m.subscribe('CHANNEL_SELECT', onCh)
         m.subscribe('LOAD_MESSAGES_SUCCESS', onCh)
+        m.subscribe('VOICE_CHANNEL_SELECT', onCh)
         cleanup(() => {
           try { m.unsubscribe('CHANNEL_SELECT', onCh) } catch {}
           try { m.unsubscribe('LOAD_MESSAGES_SUCCESS', onCh) } catch {}
+          try { m.unsubscribe('VOICE_CHANNEL_SELECT', onCh) } catch {}
         })
       } catch {}
     }, { max: 1 }))
