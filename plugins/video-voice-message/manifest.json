@@ -5,7 +5,7 @@
     "description": "Converts any video or audio file to real OGG/Opus natively on Android with liquid-glass preview and sends it as a real Discord voice message.",
     "author": "Li Fawaz",
     "icon": "MicrophoneIcon",
-    "version": "2.2.10",
+    "version": "2.2.11",
     "dependencies": {
         "valenced.api": {
             "version": ">=1 <2"
