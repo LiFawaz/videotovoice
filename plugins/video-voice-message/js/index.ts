@@ -404,7 +404,7 @@ function VoiceVmOverlay(props: any) {
   )
   const crossIcon = () => React.createElement(RN.View, { style: { width: 16, height: 16, alignItems: 'center', justifyContent: 'center' } },
     shape({ position: 'absolute', width: 14, height: 2, borderRadius: 1, backgroundColor: '#ffffff', transform: [{ rotate: '45deg' }] }),
-    shape({ position: 'absolute', width: 13, height: 2, borderRadius: 1, backgroundColor: '#ffffff', transform: [{ rotate: '-45deg' }] }),
+    shape({ position: 'absolute', width: 14, height: 2, borderRadius: 1, backgroundColor: '#ffffff', transform: [{ rotate: '-45deg' }] }),
   )
   const sendIcon = () => shape({ width: 10, height: 10, borderTopWidth: 2.5, borderRightWidth: 2.5, borderColor: '#ffffff', transform: [{ rotate: '45deg' }], marginRight: 3 })
   const videoIcon = () => React.createElement(RN.View, { style: { flexDirection: 'row', alignItems: 'center' } },
