@@ -32,6 +32,8 @@ let lastRightActionsMs = 0
 let isBusy = false
 let openChooserFn: ((channelId?: string) => void) | null = null
 let lastSeenChannelId = ''
+let renderedChannelId = ''
+let showErrorModalFn: ((msg: string) => void) | null = null
 
 function showToast(keySuffix: string, text: string) {
   setTimeout(() => {
@@ -52,6 +54,7 @@ function getCurrentChannelId(override?: string): string {
   const store = SelectedChannelStore || valenced.discord?.stores?.SelectedChannelStore
   return (
     String(override || '').trim() ||
+    renderedChannelId ||
     store?.getChannelId?.() ||
     store?.getCurrentlySelectedChannelId?.() ||
     store?.getLastSelectedChannelId?.() ||
@@ -63,23 +66,25 @@ function getCurrentChannelId(override?: string): string {
 
 function checkVoiceMessagePermission(channelId: string): string | null {
   const ch = ChannelStore?.getChannel?.(channelId)
-  if (ch?.guild_id && PermissionStore?.can && DiscordPermissions) {
-    if (DiscordPermissions.SEND_MESSAGES && !PermissionStore.can(DiscordPermissions.SEND_MESSAGES, ch)) {
-      return 'No permission to send messages in this channel'
-    }
-    if (DiscordPermissions.ATTACH_FILES && !PermissionStore.can(DiscordPermissions.ATTACH_FILES, ch)) {
-      return 'No permission to attach files in this channel'
-    }
-    if (DiscordPermissions.SEND_VOICE_MESSAGES && !PermissionStore.can(DiscordPermissions.SEND_VOICE_MESSAGES, ch)) {
-      return 'No permission to send voice messages in this channel'
+  if (ch?.guild_id && PermissionStore?.can) {
+    const sendMessages = DiscordPermissions?.SEND_MESSAGES ?? (BigInt(1) << BigInt(11))
+    const attachFiles = DiscordPermissions?.ATTACH_FILES ?? (BigInt(1) << BigInt(15))
+    const sendVoiceMessages = DiscordPermissions?.SEND_VOICE_MESSAGES ?? (BigInt(1) << BigInt(46))
+    if (
+      !PermissionStore.can(sendMessages, ch) ||
+      !PermissionStore.can(attachFiles, ch) ||
+      !PermissionStore.can(sendVoiceMessages, ch)
+    ) {
+      return "You don't have permission to send voice messages in this channel."
     }
   }
   return null
 }
 
 function isPermissionError(err: any): boolean {
-  return err?.status === 403 || err?.body?.code === 50013 ||
-    String(err?.body?.message || err?.message || '').toLowerCase().includes('permission')
+  let raw = ''
+  try { raw = JSON.stringify(err || '') + ' ' + String(err?.message || '') } catch { raw = String(err?.message || err || '') }
+  return err?.status === 403 || raw.includes('50013') || raw.toLowerCase().includes('permission')
 }
 
 function getVideoPicker() {
@@ -344,6 +349,7 @@ function VoiceVmOverlay() {
   const [isPlaying, setIsPlaying] = React.useState(false)
   const [currentPosMs, setCurrentPosMs] = React.useState(0)
   const [waveformWidth, setWaveformWidth] = React.useState(160)
+  const [errorMsg, setErrorMsg] = React.useState('')
 
   const pausedPosMsRef = React.useRef(0)
   const wasPlayingRef = React.useRef(false)
@@ -357,11 +363,12 @@ function VoiceVmOverlay() {
   }
 
   React.useEffect(() => {
+    showErrorModalFn = (msg: string) => setErrorMsg(String(msg || ''))
     openChooserFn = (chOverride?: string) => {
       const chId = getCurrentChannelId(chOverride)
       const permErr = checkVoiceMessagePermission(chId)
       if (permErr) {
-        showToast('NOPERM', permErr)
+        showErrorModalFn?.(permErr)
         return
       }
       if (isBusy) {
@@ -373,6 +380,7 @@ function VoiceVmOverlay() {
     }
     return () => {
       openChooserFn = null
+      showErrorModalFn = null
       clearPoll()
     }
   }, [])
@@ -443,9 +451,11 @@ function VoiceVmOverlay() {
         setPreviewData(nextPreview)
       }
     } catch (err: any) {
-      showToast('ERR', isPermissionError(err)
-        ? 'No permission to send voice messages in this channel'
-        : String(err?.message || 'Conversion failed'))
+      if (isPermissionError(err)) {
+        showErrorModalFn?.("You don't have permission to send voice messages in this channel.")
+      } else {
+        showToast('ERR', String(err?.message || 'Conversion failed'))
+      }
     } finally {
       isBusy = false
     }
@@ -538,14 +548,19 @@ function VoiceVmOverlay() {
     try {
       if (!chId) throw new Error('Open a chat channel first')
       const permErr = checkVoiceMessagePermission(chId)
-      if (permErr) throw new Error(permErr)
+      if (permErr) {
+        showErrorModalFn?.(permErr)
+        return
+      }
       await resetAll()
       await uploadAndSendVoiceMessage(snap, chId)
       showToast('SENT', 'Voice message sent!')
     } catch (err: any) {
-      showToast('ERR', isPermissionError(err)
-        ? 'No permission to send voice messages in this channel'
-        : String(err?.message || 'Failed to send voice message'))
+      if (isPermissionError(err)) {
+        showErrorModalFn?.("You don't have permission to send voice messages in this channel.")
+      } else {
+        showToast('ERR', String(err?.message || 'Failed to send voice message'))
+      }
     } finally {
       isBusy = false
     }
@@ -562,6 +577,48 @@ function VoiceVmOverlay() {
   return React.createElement(
     View,
     { style: { width: 0, height: 0 } },
+    React.createElement(
+      Modal,
+      { visible: !!errorMsg, transparent: true, animationType: 'fade', onRequestClose: () => setErrorMsg('') },
+      React.createElement(
+        Pressable,
+        {
+          onPress: () => setErrorMsg(''),
+          style: {
+            flex: 1,
+            backgroundColor: 'rgba(0, 0, 0, 0.58)',
+            alignItems: 'center',
+            justifyContent: 'center',
+            paddingHorizontal: 24,
+          },
+        },
+        React.createElement(
+          Pressable,
+          {
+            onPress: () => {},
+            style: {
+              width: '100%',
+              maxWidth: 300,
+              borderRadius: 20,
+              padding: 16,
+              backgroundColor: 'rgba(15, 17, 23, 0.96)',
+              borderColor: 'rgba(255, 255, 255, 0.14)',
+              borderWidth: 1,
+            },
+          },
+          React.createElement(Text, { style: { color: '#ffffff', fontSize: 16, fontWeight: '700', textAlign: 'center' } }, 'Error'),
+          React.createElement(Text, { style: { color: '#b5bac1', fontSize: 13, textAlign: 'center', marginTop: 6, marginBottom: 14 } }, errorMsg),
+          React.createElement(
+            Pressable,
+            {
+              onPress: () => setErrorMsg(''),
+              style: { height: 40, borderRadius: 12, backgroundColor: '#5865F2', alignItems: 'center', justifyContent: 'center' },
+            },
+            React.createElement(Text, { style: { color: '#ffffff', fontSize: 14, fontWeight: '700' } }, 'OK'),
+          ),
+        ),
+      ),
+    ),
     React.createElement(
       Modal,
       { visible: chooserVisible, transparent: true, animationType: 'fade', onRequestClose: () => setChooserVisible(false) },
@@ -791,8 +848,26 @@ function VoiceVmOverlay() {
   )
 }
 
+function extractChannelIdFromTree(node: any, depth = 0): string {
+  if (!node || typeof node !== 'object' || depth > 5) return ''
+  const p = node.props
+  if (p?.channel?.id) return String(p.channel.id)
+  if (p?.channelId) return String(p.channelId)
+  if (Array.isArray(p?.children)) {
+    for (const child of p.children) {
+      const found = extractChannelIdFromTree(child, depth + 1)
+      if (found) return found
+    }
+  } else if (p?.children) {
+    return extractChannelIdFromTree(p.children, depth + 1)
+  }
+  return ''
+}
+
 function wrapWithChatButton(tree: any, React: any, RN: any, storage: any) {
   try {
+    const foundCh = extractChannelIdFromTree(tree)
+    if (foundCh) renderedChannelId = foundCh
     if (!getSettings(storage).showChatButton) return tree
     const Pressable = RN.Pressable || RN.TouchableOpacity
     const { View, Text } = RN
@@ -950,12 +1025,16 @@ export default plugin({
       const onCh = (ev: any) => {
         if (ev?.channelId) lastSeenChannelId = String(ev.channelId)
       }
+      const onChannelSelect = (ev: any) => {
+        renderedChannelId = ''
+        if (ev?.channelId) lastSeenChannelId = String(ev.channelId)
+      }
       try {
-        m.subscribe('CHANNEL_SELECT', onCh)
+        m.subscribe('CHANNEL_SELECT', onChannelSelect)
         m.subscribe('LOAD_MESSAGES_SUCCESS', onCh)
         m.subscribe('VOICE_CHANNEL_SELECT', onCh)
         cleanup(() => {
-          try { m.unsubscribe('CHANNEL_SELECT', onCh) } catch {}
+          try { m.unsubscribe('CHANNEL_SELECT', onChannelSelect) } catch {}
           try { m.unsubscribe('LOAD_MESSAGES_SUCCESS', onCh) } catch {}
           try { m.unsubscribe('VOICE_CHANNEL_SELECT', onCh) } catch {}
         })
@@ -1001,6 +1080,8 @@ export default plugin({
   stop() {
     activeStorage = null
     lastRightActionsMs = 0
+    renderedChannelId = ''
+    showErrorModalFn = null
     VideoIconComp = null
     openChooserFn = null
     try { callNativeMethod('com.lifawaz.videovoicemessage.stopPreview', []) } catch {}
