@@ -6,6 +6,7 @@ declare const valenced: any
 const DefaultSettings = {
   showChatButton: true,
   enableCommand: true,
+  confirmSend: true,
 }
 
 let RestAPI: any = null
@@ -84,9 +85,136 @@ async function readBytes(path: string): Promise<Uint8Array> {
   return new Uint8Array(ab)
 }
 
-async function pickAndSendVideoVoiceMessage(channelIdOverride?: string) {
+function getDocumentPicker(RN: any) {
+  try {
+    return RN?.TurboModuleRegistry?.get?.('RNDocumentPicker') || RN?.NativeModules?.RNDocumentPicker || null
+  } catch {
+    return RN?.NativeModules?.RNDocumentPicker || null
+  }
+}
+
+async function pickAudioOrVoiceFile(RN: any) {
+  const picker = getDocumentPicker(RN)
+  if (!picker?.pick) throw new Error('Audio / file picker not available')
+  const result = await picker.pick({
+    type: ['audio/*', 'video/*'],
+    allowMultiSelection: false,
+    copyTo: 'cachesDirectory',
+  })
+  const item = Array.isArray(result) ? result[0] : result
+  if (!item) return null
+  const path = item.fileCopyUri || item.uri
+  if (!path) throw new Error('Selected file has no usable URI')
+  return {
+    path: String(path),
+    displayName: String(item.name || path.split('/').pop() || 'selected file'),
+  }
+}
+
+async function sendPickedVoiceFile(media: any, targetChannelId: string, storage: any) {
+  if (!media?.path) return
+  const RN = valenced.react?.ReactNative
+  const Alert = RN?.Alert
+  const beginSend = async () => {
+    if (isSending) {
+      showToast('BUSY', 'Already converting a file...')
+      return
+    }
+    isSending = true
+    try {
+      showToast('CONV', 'Converting to real OGG voice message...')
+      const rawRes = await callNativeMethod('com.lifawaz.videovoicemessage.convertToOgg', [
+        media.path,
+      ])
+      const parsed = JSON.parse(String(rawRes || '{}'))
+      if (!parsed.ok || !parsed.path) {
+        throw new Error(parsed.error || 'Native OGG conversion failed')
+      }
+
+      const bytes = await readBytes(parsed.path)
+      if (!bytes.length) throw new Error('Converted OGG file is empty')
+
+      const slotRes = await RestAPI.post({
+        url: `/channels/${targetChannelId}/attachments`,
+        body: {
+          files: [{ filename: 'voice-message.ogg', file_size: bytes.length, id: '0' }],
+        },
+      })
+      const slotBody = slotRes?.body || slotRes
+      const slot = slotBody?.attachments?.[0]
+      if (!slot?.upload_url || !slot?.upload_filename) {
+        throw new Error('Failed to get upload URL')
+      }
+
+      const putRes = await fetch(slot.upload_url, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'audio/ogg' },
+        body: bytes as any,
+      })
+      if (!putRes.ok) throw new Error(`Upload failed (${putRes.status})`)
+
+      const msgBody: any = {
+        content: '',
+        channel_id: targetChannelId,
+        type: 0,
+        tts: false,
+        flags: 8192,
+        attachments: [
+          {
+            id: '0',
+            filename: 'voice-message.ogg',
+            uploaded_filename: slot.upload_filename,
+            duration_secs: parsed.durationSecs || 5,
+            waveform: parsed.waveform || 'AEtWPyUaGA4OEAcA',
+          },
+        ],
+      }
+
+      const pendingReply = PendingReplyStore?.getPendingReply?.(targetChannelId)
+      if (pendingReply?.message?.id) {
+        msgBody.message_reference = {
+          channel_id: pendingReply.channel?.id || targetChannelId,
+          message_id: pendingReply.message.id,
+        }
+        msgBody.allowed_mentions = {
+          parse: ['users', 'roles', 'everyone'],
+          replied_user: pendingReply.shouldMention !== false,
+        }
+      }
+
+      await RestAPI.post({
+        url: `/channels/${targetChannelId}/messages`,
+        body: msgBody,
+      })
+
+      if (pendingReply) {
+        try {
+          FluxDispatcher?.dispatch?.({ type: 'DELETE_PENDING_REPLY', channelId: targetChannelId })
+        } catch {}
+      }
+      showToast('SENT', 'Voice message sent!')
+    } catch (err: any) {
+      if (err?.code !== 'E_PICKER_CANCELLED') {
+        showToast('ERR', String(err?.message || 'Failed to send voice message'))
+      }
+    } finally {
+      isSending = false
+    }
+  }
+
+  if (getSettings(storage).confirmSend !== false && Alert?.alert) {
+    Alert.alert('Send Voice Message?', 'File: ' + media.displayName, [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Send', onPress: () => { void beginSend() } },
+    ])
+  } else {
+    await beginSend()
+  }
+}
+
+async function pickAndSendVideoVoiceMessage(channelIdOverride?: string, storage: any = activeStorage) {
   if (isSending) {
-    showToast('BUSY', 'Already converting a video...')
+    showToast('BUSY', 'Already converting a file...')
     return
   }
   const targetChannelId =
@@ -95,99 +223,54 @@ async function pickAndSendVideoVoiceMessage(channelIdOverride?: string) {
     showToast('NOCH', 'Open a channel first')
     return
   }
-  const picker = getPicker()
-  if (!picker?.openPicker) {
-    showToast('NOPICKER', 'Video picker not available')
-    return
-  }
   if (!RestAPI?.post) {
     showToast('NOREST', 'Discord RestAPI not ready')
     return
   }
 
-  isSending = true
-  try {
-    const media = await picker.openPicker({ mediaType: 'video', multiple: false })
-    if (!media?.path) return
-
-    showToast('CONV', 'Converting video to real OGG voice message...')
-    const rawRes = await callNativeMethod('com.lifawaz.videovoicemessage.convertToOgg', [
-      media.path,
-    ])
-    const parsed = JSON.parse(String(rawRes || '{}'))
-    if (!parsed.ok || !parsed.path) {
-      throw new Error(parsed.error || 'Native OGG conversion failed')
-    }
-
-    const bytes = await readBytes(parsed.path)
-    if (!bytes.length) throw new Error('Converted OGG file is empty')
-
-    const slotRes = await RestAPI.post({
-      url: `/channels/${targetChannelId}/attachments`,
-      body: {
-        files: [{ filename: 'voice-message.ogg', file_size: bytes.length, id: '0' }],
-      },
-    })
-    const slotBody = slotRes?.body || slotRes
-    const slot = slotBody?.attachments?.[0]
-    if (!slot?.upload_url || !slot?.upload_filename) {
-      throw new Error('Failed to get upload URL')
-    }
-
-    const putRes = await fetch(slot.upload_url, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'audio/ogg' },
-      body: bytes as any,
-    })
-    if (!putRes.ok) throw new Error(`Upload failed (${putRes.status})`)
-
-    const msgBody: any = {
-      content: '',
-      channel_id: targetChannelId,
-      type: 0,
-      tts: false,
-      flags: 8192,
-      attachments: [
-        {
-          id: '0',
-          filename: 'voice-message.ogg',
-          uploaded_filename: slot.upload_filename,
-          duration_secs: parsed.durationSecs || 5,
-          waveform: parsed.waveform || 'AEtWPyUaGA4OEAcA',
-        },
-      ],
-    }
-
-    const pendingReply = PendingReplyStore?.getPendingReply?.(targetChannelId)
-    if (pendingReply?.message?.id) {
-      msgBody.message_reference = {
-        channel_id: pendingReply.channel?.id || targetChannelId,
-        message_id: pendingReply.message.id,
-      }
-      msgBody.allowed_mentions = {
-        parse: ['users', 'roles', 'everyone'],
-        replied_user: pendingReply.shouldMention !== false,
-      }
-    }
-
-    await RestAPI.post({
-      url: `/channels/${targetChannelId}/messages`,
-      body: msgBody,
-    })
-
-    if (pendingReply) {
-      try {
-        FluxDispatcher?.dispatch?.({ type: 'DELETE_PENDING_REPLY', channelId: targetChannelId })
-      } catch {}
-    }
-    showToast('SENT', 'Voice message sent!')
-  } catch (err: any) {
-    if (err?.code !== 'E_PICKER_CANCELLED') {
-      showToast('ERR', String(err?.message || 'Failed to send voice message'))
-    }
-  } finally {
-    isSending = false
+  const RN = valenced.react?.ReactNative
+  const Alert = RN?.Alert
+  const videoPicker = getPicker()
+  if (!Alert?.alert) {
+    showToast('NOALERT', 'Native alert is not available')
+    return
   }
+
+  Alert.alert('Choose a File', 'Select the type of file to send', [
+    {
+      text: 'Video (Gallery)',
+      onPress: async () => {
+        try {
+          if (!videoPicker?.openPicker) throw new Error('Video picker not available')
+          const picked = await videoPicker.openPicker({ mediaType: 'video', multiple: false })
+          if (!picked?.path) return
+          await sendPickedVoiceFile({
+            path: String(picked.path),
+            displayName: String(picked.filename || picked.path.split('/').pop() || 'video'),
+          }, targetChannelId, storage)
+        } catch (err: any) {
+          if (err?.code !== 'E_PICKER_CANCELLED') {
+            showToast('ERR', String(err?.message || 'Failed to pick video'))
+          }
+        }
+      },
+    },
+    {
+      text: 'Audio / Voice File',
+      onPress: async () => {
+        try {
+          const picked = await pickAudioOrVoiceFile(RN)
+          if (!picked) return
+          await sendPickedVoiceFile(picked, targetChannelId, storage)
+        } catch (err: any) {
+          if (err?.code !== 'E_PICKER_CANCELLED' && err?.code !== 'DOCUMENT_PICKER_CANCELED') {
+            showToast('ERR', String(err?.message || 'Failed to pick audio file'))
+          }
+        }
+      },
+    },
+    { text: 'Cancel', style: 'cancel' },
+  ])
 }
 
 function wrapWithChatButton(tree: any, React: any, RN: any, storage: any) {
@@ -211,7 +294,7 @@ function wrapWithChatButton(tree: any, React: any, RN: any, storage: any) {
         key: 'lifawaz-videovm-btn',
         hitSlop: { top: 8, bottom: 8, left: 6, right: 6 },
         accessibilityLabel: 'Send Video Voice Message',
-        onPress: () => pickAndSendVideoVoiceMessage(),
+        onPress: () => pickAndSendVideoVoiceMessage(undefined, storage),
         style: {
           width: 34,
           height: 34,
@@ -254,7 +337,7 @@ function registerBuiltInCommands(cmds: any[], jsonStorage: any) {
         showToast('CMDOFF', '/videovoicemessage is disabled in settings')
         return
       }
-      pickAndSendVideoVoiceMessage(ctx?.channel?.id || '')
+      pickAndSendVideoVoiceMessage(ctx?.channel?.id || '', jsonStorage)
     },
   }
   const idx = cmds.findIndex(c => c?.id === cmd.id)
@@ -299,11 +382,20 @@ function SettingsComponent(props: any) {
             onValueChange: (v: boolean) => setFlag('enableCommand', v),
           }),
         ),
+        React.createElement(
+          RN.View,
+          { style: { padding: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' } },
+          React.createElement(RN.Text, { style: { color: '#ffffff', fontSize: 15, fontWeight: '600' } }, 'Confirm Before Sending'),
+          React.createElement(RN.Switch, {
+            value: state.confirmSend !== false,
+            onValueChange: (v: boolean) => setFlag('confirmSend', v),
+          }),
+        ),
       ),
       React.createElement(
         RN.Pressable,
         {
-          onPress: () => pickAndSendVideoVoiceMessage(),
+          onPress: () => pickAndSendVideoVoiceMessage(undefined, storage),
           style: { backgroundColor: '#5865f2', paddingVertical: 12, borderRadius: 12, alignItems: 'center' },
         },
         React.createElement(RN.Text, { style: { color: '#ffffff', fontSize: 15, fontWeight: '700' } }, 'Pick Video & Send Voice Message'),

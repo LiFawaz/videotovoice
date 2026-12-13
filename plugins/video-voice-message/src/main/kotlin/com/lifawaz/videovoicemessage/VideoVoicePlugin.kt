@@ -14,6 +14,7 @@ import app.valenced.plugins.plugin
 import app.valenced.xposed.api.registerNativeMethod
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.abs
@@ -67,9 +68,30 @@ private fun convertVideoToOggOpus(inputUriOrPath: String, outFile: File): Conver
     var decoder: MediaCodec? = null
     var encoder: MediaCodec? = null
     var muxer: MediaMuxer? = null
+    var tempInputFile: File? = null
 
     try {
-        extractor.setDataSource(cleanPath)
+        if (inputUriOrPath.startsWith("content://")) {
+            val application = Class.forName("android.app.ActivityThread")
+                .getMethod("currentApplication")
+                .invoke(null) as? android.app.Application
+                ?: throw IllegalStateException("Unable to access Android application")
+            val cacheDir = File(application.applicationInfo.dataDir, "cache")
+            if (!cacheDir.exists() && !cacheDir.mkdirs()) {
+                throw IllegalStateException("Unable to create cache directory")
+            }
+            tempInputFile = File.createTempFile("videovm_input_", ".tmp", cacheDir)
+            val inputStream = application.contentResolver.openInputStream(Uri.parse(inputUriOrPath))
+                ?: throw IllegalStateException("Unable to open selected content URI")
+            inputStream.use { source ->
+                FileOutputStream(tempInputFile!!).use { destination ->
+                    source.copyTo(destination)
+                }
+            }
+            extractor.setDataSource(tempInputFile!!.absolutePath)
+        } else {
+            extractor.setDataSource(cleanPath)
+        }
 
         var audioTrackIndex = -1
         var inputFormat: MediaFormat? = null
@@ -84,7 +106,7 @@ private fun convertVideoToOggOpus(inputUriOrPath: String, outFile: File): Conver
         }
 
         if (audioTrackIndex < 0 || inputFormat == null) {
-            throw IllegalStateException("No audio track found in selected video")
+            throw IllegalStateException("No audio track found in selected file")
         }
 
         extractor.selectTrack(audioTrackIndex)
@@ -240,6 +262,7 @@ private fun convertVideoToOggOpus(inputUriOrPath: String, outFile: File): Conver
         try { encoder?.stop(); encoder?.release() } catch (_: Throwable) {}
         try { muxer?.stop(); muxer?.release() } catch (_: Throwable) {}
         try { extractor.release() } catch (_: Throwable) {}
+        try { tempInputFile?.delete() } catch (_: Throwable) {}
     }
 }
 
