@@ -22,13 +22,15 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-private val previewLock = Any()
+private val playerLock = Any()
+private var previewPath: String? = null
 private var previewPlayer: android.media.MediaPlayer? = null
 
 private fun stopPreviewController() {
-    synchronized(previewLock) {
+    synchronized(playerLock) {
         val player = previewPlayer
         previewPlayer = null
+        previewPath = null
         if (player != null) {
             try { if (player.isPlaying) player.stop() } catch (_: Throwable) {}
             try { player.reset() } catch (_: Throwable) {}
@@ -64,27 +66,75 @@ val videoVoicePlugin = plugin {
         registerNativeMethod("${manifest.id}.playPreview") { rawArgs ->
             val args = rawArgs.asDelegate()
             val path: String by args.string()
-            synchronized(previewLock) {
-                stopPreviewController()
-                val player = android.media.MediaPlayer()
-                try {
-                    player.setDataSource(path)
-                    player.setOnCompletionListener { completed ->
-                        synchronized(previewLock) {
-                            if (previewPlayer === completed) {
-                                previewPlayer = null
-                                try { completed.release() } catch (_: Throwable) {}
+            synchronized(playerLock) {
+                val current = previewPlayer
+                if (current != null && previewPath == path) {
+                    current.start()
+                    "playing"
+                } else {
+                    stopPreviewController()
+                    val player = android.media.MediaPlayer()
+                    try {
+                        player.setDataSource(path)
+                        player.prepare()
+                        player.setOnCompletionListener {
+                            synchronized(playerLock) {
+                                try { it.seekTo(0) } catch (_: Throwable) {}
                             }
                         }
+                        previewPlayer = player
+                        previewPath = path
+                        player.start()
+                        "playing"
+                    } catch (e: Throwable) {
+                        try { player.release() } catch (_: Throwable) {}
+                        previewPlayer = null
+                        previewPath = null
+                        throw e
                     }
-                    player.prepare()
-                    player.start()
-                    previewPlayer = player
-                    "playing"
-                } catch (e: Throwable) {
-                    try { player.release() } catch (_: Throwable) {}
-                    throw e
                 }
+            }
+        }
+
+        registerNativeMethod("${manifest.id}.pausePreview") {
+            synchronized(playerLock) {
+                try {
+                    if (previewPlayer?.isPlaying == true) {
+                        previewPlayer?.pause()
+                    }
+                } catch (_: Throwable) {}
+                "paused"
+            }
+        }
+
+        registerNativeMethod("${manifest.id}.seekPreview") { rawArgs ->
+            val args = rawArgs.asDelegate()
+            val positionValue: String by args.string()
+            val posMs = positionValue.toIntOrNull() ?: 0
+            synchronized(playerLock) {
+                var player = previewPlayer
+                if (player == null && previewPath != null) {
+                    player = android.media.MediaPlayer()
+                    try {
+                        player.setDataSource(previewPath!!)
+                        player.prepare()
+                        player.setOnCompletionListener {
+                            synchronized(playerLock) {
+                                try { it.seekTo(0) } catch (_: Throwable) {}
+                            }
+                        }
+                        previewPlayer = player
+                    } catch (e: Throwable) {
+                        try { player.release() } catch (_: Throwable) {}
+                        throw e
+                    }
+                }
+                if (player != null) {
+                    try {
+                        player.seekTo(posMs.coerceIn(0, player.duration.coerceAtLeast(0)))
+                    } catch (_: Throwable) {}
+                }
+                "seeked"
             }
         }
 
@@ -94,43 +144,26 @@ val videoVoicePlugin = plugin {
         }
 
         registerNativeMethod("${manifest.id}.getPreviewState") {
-            synchronized(previewLock) {
-                val player = previewPlayer
-                if (player == null) {
+            synchronized(playerLock) {
+                try {
+                    val player = previewPlayer
+                    JSONObject().apply {
+                        put("playing", player?.isPlaying == true)
+                        put("positionMs", if (player != null) max(0, player.currentPosition) else 0)
+                        put("durationMs", if (player != null) max(0, player.duration) else 0)
+                    }.toString()
+                } catch (_: Throwable) {
                     JSONObject().apply {
                         put("playing", false)
                         put("positionMs", 0)
                         put("durationMs", 0)
                     }.toString()
-                } else {
-                    try {
-                        val isPlaying = player.isPlaying
-                        if (!isPlaying) {
-                            JSONObject().apply {
-                                put("playing", false)
-                                put("positionMs", 0)
-                                put("durationMs", 0)
-                            }.toString()
-                        } else {
-                            JSONObject().apply {
-                                put("playing", true)
-                                put("positionMs", max(0, player.currentPosition))
-                                put("durationMs", max(0, player.duration))
-                            }.toString()
-                        }
-                    } catch (_: Throwable) {
-                        JSONObject().apply {
-                            put("playing", false)
-                            put("positionMs", 0)
-                            put("durationMs", 0)
-                        }.toString()
-                    }
                 }
             }
         }
 
         registerNativeMethod("${manifest.id}.isPreviewPlaying") {
-            synchronized(previewLock) {
+            synchronized(playerLock) {
                 try {
                     previewPlayer?.isPlaying == true
                 } catch (_: Throwable) {
