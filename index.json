@@ -236,7 +236,7 @@
       "author": "Li Fawaz",
       "icon": "MicrophoneIcon",
       "channels": {
-        "latest": "2.2.0"
+        "latest": "2.2.1"
       },
       "versions": {
         "2.0.0": {
@@ -269,6 +269,19 @@
           "url": "https://lifawaz.github.io/videotovoice/pool/com.lifawaz.videovoicemessage@2.2.0.zip",
           "sha256": "247d10a4d3a022fe9b648e7796656c623639891be3942acca0962b121c54e5c8",
           "size": 21844,
+          "dependencies": {
+            "valenced.api": {
+              "version": ">=1 <2"
+            },
+            "discord": {
+              "version": "*"
+            }
+          }
+        },
+        "2.2.1": {
+          "url": "https://lifawaz.github.io/videotovoice/pool/com.lifawaz.videovoicemessage@2.2.1.zip",
+          "sha256": "e6461d45f8287cdb077117307d21c73d8c1a55532e41df9d936d0bb6ac511542",
+          "size": 21843,
           "dependencies": {
             "valenced.api": {
               "version": ">=1 <2"
