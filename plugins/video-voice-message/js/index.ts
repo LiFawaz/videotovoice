@@ -46,11 +46,12 @@ function getSettings(storage: any) {
 }
 
 function getCurrentChannelId(override?: string): string {
+  const store = SelectedChannelStore || valenced.discord?.stores?.SelectedChannelStore
   return (
     String(override || '').trim() ||
-    SelectedChannelStore?.getChannelId?.() ||
-    SelectedChannelStore?.getCurrentlySelectedChannelId?.() ||
-    SelectedChannelStore?.getLastSelectedChannelId?.() ||
+    store?.getChannelId?.() ||
+    store?.getCurrentlySelectedChannelId?.() ||
+    store?.getLastSelectedChannelId?.() ||
     lastSeenChannelId ||
     ''
   )
