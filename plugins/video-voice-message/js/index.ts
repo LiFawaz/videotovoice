@@ -14,6 +14,7 @@ interface PreviewData {
   name: string
   durationSecs: number
   waveform: string
+  channelId: string
 }
 
 let RestAPI: any = null
@@ -63,6 +64,15 @@ function hookChatChannelProps(componentNames: string[]) {
         patchMethod = 'type'
       } else if (typeof mod?.type?.render === 'function') {
         patchTarget = mod.type
+        patchMethod = 'render'
+      } else if (typeof mod?.default === 'function') {
+        patchTarget = mod
+        patchMethod = 'default'
+      } else if (typeof mod?.default?.type === 'function') {
+        patchTarget = mod.default
+        patchMethod = 'type'
+      } else if (typeof mod?.default?.render === 'function') {
+        patchTarget = mod.default
         patchMethod = 'render'
       }
       if (!patchTarget) continue
@@ -408,7 +418,7 @@ function VoiceVmOverlay() {
     showErrorModalFn = (msg: string) => setErrorMsg(String(msg || ''))
     openChooserFn = (explicitChannelId?: string | null) => {
       const isValidSnowflake = (value: any): value is string =>
-        typeof value === 'string' && /^\\d{17,21}$/.test(value)
+        typeof value === 'string' && /^\d{17,21}$/.test(value)
       const chId = isValidSnowflake(explicitChannelId)
         ? explicitChannelId
         : isValidSnowflake(lastRenderedChatChannelId) && Date.now() - lastRenderedChatChannelAt < 60000
@@ -485,6 +495,7 @@ function VoiceVmOverlay() {
         name: displayName || rawPath.split('/').pop() || 'voice-message.ogg',
         durationSecs: parsed.durationSecs || 5,
         waveform: parsed.waveform || 'AEtWPyUaGA4OEAcA',
+        channelId: chId,
       }
 
       if (getSettings(activeStorage).confirmSend === false) {
@@ -591,7 +602,7 @@ function VoiceVmOverlay() {
   const handleSend = async () => {
     if (!previewData || isBusy) return
     const snap = previewData
-    const chId = targetChannelId || getCurrentChannelId()
+    const chId = snap.channelId
     isBusy = true
     try {
       if (!chId) throw new Error('Open a chat channel first')
@@ -704,10 +715,7 @@ function VoiceVmOverlay() {
           React.createElement(
             Text,
             { style: { color: '#949ba4', fontSize: 12, textAlign: 'center', marginTop: 2, marginBottom: 14 } },
-            (() => {
-              const ch = ChannelStore?.getChannel?.(targetChannelId)
-              return ch?.name ? 'Target: #' + ch.name : 'Target: DM / Group'
-            })(),
+            'Choose a file to convert',
           ),
           React.createElement(
             Pressable,
@@ -901,7 +909,7 @@ function VoiceVmOverlay() {
 
 function extractChannelIdFromTreeOrFiber(node: any): string {
   const walkDown = (current: any, depth = 0): string => {
-    if (!current || typeof current !== 'object' || depth > 6) return ''
+    if (!current || typeof current !== 'object' || depth > 20) return ''
     const p = current.props
     const cid = p?.channelId ?? p?.channel?.id
     if (cid != null && /^\d{17,21}$/.test(String(cid))) return String(cid)
@@ -958,7 +966,7 @@ function wrapWithChatButton(tree: any, React: any, RN: any, storage: any) {
         hitSlop: { top: 8, bottom: 8, left: 6, right: 6 },
         accessibilityLabel: 'Send Video Voice Message',
         onPress: () => {
-          if (openChooserFn) openChooserFn(detectedChannelId || getCurrentChannelId())
+          if (openChooserFn) openChooserFn(detectedChannelId || undefined)
           else showToast('WAIT', 'Open a chat channel first')
         },
         style: {
@@ -1082,11 +1090,20 @@ export default plugin({
       'ChatInputSendButton',
       'ChatInput',
       'ChatInputConnected',
+      'ChatInputBar',
+      'ChatInputWrapper',
       'ChatInputContainer',
+      'ChatInputActions',
       'ChannelTextArea',
       'Chat',
+      'ChannelChat',
+      'ChatScreen',
+      'ChatView',
+      'Messages',
       'MessagesConnected',
       'VoiceChannelChat',
+      'VoiceChannelChatDrawer',
+      'CallChat',
     ])
 
     try {
@@ -1105,15 +1122,7 @@ export default plugin({
     cleanup(getModules(withProps('get', 'post', 'patch', 'del'), (m: any) => { RestAPI = m }, { max: 1 }))
     const pendingReplyStore = typeof findByProps === 'function' ? findByProps('getPendingReply') : null
     PendingReplyStore = pendingReplyStore
-    if (typeof pendingReplyStore?.getPendingReply === 'function') {
-      const unpatch = valenced.patcher.before(pendingReplyStore, 'getPendingReply', (...fnArgs: any[]) => recordChatChannel(firstArg(fnArgs)))
-      if (typeof unpatch === 'function') patches.push(unpatch)
-    }
-    const UploadAttachmentStore = typeof findByProps === 'function' ? findByProps('getUploads', 'getUpload') : null
-    if (typeof UploadAttachmentStore?.getUploads === 'function') {
-      const unpatch = valenced.patcher.before(UploadAttachmentStore, 'getUploads', (...fnArgs: any[]) => recordChatChannel(firstArg(fnArgs)))
-      if (typeof unpatch === 'function') patches.push(unpatch)
-    }
+
     cleanup(getModules(withProps('dispatch', 'subscribe', 'register'), (m: any) => {
       FluxDispatcher = m
       const onCh = (action: any) => {
