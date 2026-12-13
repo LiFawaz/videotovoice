@@ -209,6 +209,7 @@ function VoiceVmOverlay(props: any) {
   const [playing, setPlaying] = React.useState(false)
   const [playbackProgress, setPlaybackProgress] = React.useState(0)
   const [elapsedSecs, setElapsedSecs] = React.useState(0)
+  const [hasPreviewStarted, setHasPreviewStarted] = React.useState(false)
   const [waveformWidth, setWaveformWidth] = React.useState(0)
   const pollRef = React.useRef<any>(null)
   const storage = props?.storage || activeStorage
@@ -251,11 +252,13 @@ function VoiceVmOverlay(props: any) {
           setPlaying(false)
           setPlaybackProgress(0)
           setElapsedSecs(0)
+          setHasPreviewStarted(false)
         }
       } catch {
         setPlaying(false)
         setPlaybackProgress(0)
         setElapsedSecs(0)
+        setHasPreviewStarted(false)
       }
     }, 150)
     return () => {
@@ -269,6 +272,7 @@ function VoiceVmOverlay(props: any) {
     setPlaying(false)
     setPlaybackProgress(0)
     setElapsedSecs(0)
+    setHasPreviewStarted(false)
     setVisible(false)
     setBusy(false)
     setPreview(null)
@@ -291,6 +295,9 @@ function VoiceVmOverlay(props: any) {
         displayName: String(media.displayName || 'voice-message.ogg'),
       }
       setPreview(nextPreview)
+      setHasPreviewStarted(false)
+      setPlaybackProgress(0)
+      setElapsedSecs(0)
       if (getSettings(storage).confirmSend === false) {
         await uploadAndSendOgg(parsed, targetChannelId)
         showToast('SENT', 'Voice message sent!')
@@ -342,6 +349,7 @@ function VoiceVmOverlay(props: any) {
         setPlaying(false)
       } else {
         await callNativeMethod('com.lifawaz.videovoicemessage.playPreview', [preview.path])
+        setHasPreviewStarted(true)
         setPlaying(true)
       }
     } catch (err: any) {
@@ -359,6 +367,7 @@ function VoiceVmOverlay(props: any) {
     setPlaying(false)
     setPlaybackProgress(0)
     setElapsedSecs(0)
+    setHasPreviewStarted(false)
     setMode('chooser')
   }
 
@@ -373,6 +382,7 @@ function VoiceVmOverlay(props: any) {
       setPlaying(false)
       setPlaybackProgress(0)
       setElapsedSecs(0)
+      setHasPreviewStarted(false)
       setMode('chooser')
       showToast('UPLOAD', 'Uploading voice message...')
       await uploadAndSendOgg(preview, targetChannelId)
@@ -432,7 +442,7 @@ function VoiceVmOverlay(props: any) {
         iconNode,
         React.createElement(RN.Text, { style: { color: '#ffffff', fontSize: 14, fontWeight: '600' } }, label),
       ),
-      React.createElement(RN.Text, { style: { fontSize: 16, color: '#72767d' } }, '›'),
+      shape({ width: 7, height: 7, borderTopWidth: 1.5, borderRightWidth: 1.5, borderColor: '#72767d', transform: [{ rotate: '45deg' }] }),
     )
 
   const backdrop = { flex: 1, backgroundColor: 'rgba(0,0,0,0.55)', justifyContent: 'center', alignItems: 'center', paddingHorizontal: 22 }
@@ -532,7 +542,7 @@ function VoiceVmOverlay(props: any) {
           React.createElement(
             RN.View,
             { style: { flexDirection: 'row', alignItems: 'center', minWidth: 0 } },
-            React.createElement(RN.Text, { style: { color: '#ffffff', fontSize: 13, fontWeight: '700', marginRight: 7, fontVariant: ['tabular-nums'] } }, formatDuration(playing ? elapsedSecs : preview?.durationSecs)),
+            React.createElement(RN.Text, { style: { color: '#ffffff', fontSize: 13, fontWeight: '700', marginRight: 7, fontVariant: ['tabular-nums'] } }, formatDuration(hasPreviewStarted ? elapsedSecs : preview?.durationSecs)),
             React.createElement(
       RN.Pressable,
       {
@@ -544,6 +554,7 @@ function VoiceVmOverlay(props: any) {
           const targetMs = Math.floor(ratio * (preview.durationSecs * 1000))
           setPlaybackProgress(ratio)
           setElapsedSecs(Math.floor(targetMs / 1000))
+          setHasPreviewStarted(true)
           void callNativeMethod('com.lifawaz.videovoicemessage.seekPreview', [String(targetMs)]).catch(() => {})
         },
         style: { flex: 1, height: 20, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
