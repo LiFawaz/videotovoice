@@ -44,6 +44,16 @@ function getSettings(storage: any) {
   return Object.assign({}, DefaultSettings, storage?.cache || {})
 }
 
+function getCurrentChannelId(override?: string): string {
+  return (
+    String(override || '').trim() ||
+    SelectedChannelStore?.getChannelId?.() ||
+    SelectedChannelStore?.getCurrentlySelectedChannelId?.() ||
+    SelectedChannelStore?.getLastSelectedChannelId?.() ||
+    ''
+  )
+}
+
 function getVideoPicker() {
   const RN = valenced.react?.ReactNative
   if (!RN) return null
@@ -324,7 +334,7 @@ function VoiceVmOverlay() {
         showToast('BUSY', 'Already converting...')
         return
       }
-      const chId = String(chOverride || '').trim() || SelectedChannelStore?.getChannelId?.() || ''
+      const chId = getCurrentChannelId(chOverride)
       if (!chId) {
         showToast('NOCH', 'Open a channel first')
         return
@@ -410,7 +420,7 @@ function VoiceVmOverlay() {
   }
 
   const pickVideo = async () => {
-    const chId = targetChannelId || SelectedChannelStore?.getChannelId?.() || ''
+    const chId = targetChannelId || getCurrentChannelId()
     setChooserVisible(false)
     const picker = getVideoPicker()
     if (!picker?.openPicker) {
@@ -430,7 +440,7 @@ function VoiceVmOverlay() {
   }
 
   const pickAudio = async () => {
-    const chId = targetChannelId || SelectedChannelStore?.getChannelId?.() || ''
+    const chId = targetChannelId || getCurrentChannelId()
     setChooserVisible(false)
     const docPicker = getDocPicker()
     if (!docPicker) {
@@ -491,7 +501,7 @@ function VoiceVmOverlay() {
   const handleSend = async () => {
     if (!previewData || isBusy) return
     const snap = previewData
-    const chId = targetChannelId || SelectedChannelStore?.getChannelId?.() || ''
+    const chId = targetChannelId || getCurrentChannelId()
     await resetAll()
     isBusy = true
     try {
@@ -888,7 +898,8 @@ export default plugin({
       if (lookupIcon) VideoIconComp = lookupIcon('VideoIcon') || lookupIcon('FilmIcon') || lookupIcon('MicrophoneIcon')
     } catch {}
 
-    cleanup(getModules(withProps('getVoiceChannelId', 'getChannelId'), (m: any) => { SelectedChannelStore = m }, { max: 1 }))
+    cleanup(getModules(withProps('getCurrentlySelectedChannelId', 'getChannelId'), (m: any) => { SelectedChannelStore = m }, { max: 1 }))
+    cleanup(getModules(withProps('getLastSelectedChannelId', 'getChannelId'), (m: any) => { if (!SelectedChannelStore) SelectedChannelStore = m }, { max: 1 }))
     cleanup(getModules(withProps('get', 'post', 'patch', 'del'), (m: any) => { RestAPI = m }, { max: 1 }))
     cleanup(getModules(withProps('getPendingReply'), (m: any) => { PendingReplyStore = m }, { max: 1 }))
     cleanup(getModules(withProps('dispatch', 'subscribe'), (m: any) => { FluxDispatcher = m }, { max: 1 }))
