@@ -28,7 +28,7 @@ let VideoIconComp: any = null
 let activeStorage: any = null
 let builtInCommandsRef: any[] | null = null
 let registeredCommandIds: string[] = []
-let rightActionsHooked = false
+let lastRightActionsMs = 0
 let isBusy = false
 let openChooserFn: ((channelId?: string) => void) | null = null
 let lastSeenChannelId = ''
@@ -972,12 +972,17 @@ export default plugin({
       )
       cleanup(getModules(withMemo('ChatInputRightActions'), (mod: any) => {
         if (!mod?.type) return
-        rightActionsHooked = true
-        cleanup(after(mod, 'type', (tree: any) => wrapWithChatButton(tree, React, RN, jsonStorage)))
+        cleanup(after(mod, 'type', (tree: any) => {
+          lastRightActionsMs = Date.now()
+          return wrapWithChatButton(tree, React, RN, jsonStorage)
+        }))
       }, { max: 1 }))
       cleanup(getModules(withMemo('ChatInputSendButton'), (mod: any) => {
         if (!mod?.type) return
-        cleanup(after(mod, 'type', (tree: any) => (rightActionsHooked ? tree : wrapWithChatButton(tree, React, RN, jsonStorage))))
+        cleanup(after(mod, 'type', (tree: any) => {
+          if (Date.now() - lastRightActionsMs < 250) return tree
+          return wrapWithChatButton(tree, React, RN, jsonStorage)
+        }))
       }, { max: 1 }))
     }
 
@@ -995,7 +1000,7 @@ export default plugin({
   },
   stop() {
     activeStorage = null
-    rightActionsHooked = false
+    lastRightActionsMs = 0
     VideoIconComp = null
     openChooserFn = null
     try { callNativeMethod('com.lifawaz.videovoicemessage.stopPreview', []) } catch {}
