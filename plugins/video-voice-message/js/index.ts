@@ -361,45 +361,52 @@ function VoiceVmOverlay(props: any) {
     }
   }
 
-  const icon = (Component: any, fallback: string, color = '#f2f3f5', size = 20) =>
+  const icon = (Component: any, fallback: string | null, color = '#f2f3f5', size = 20) =>
     Component
       ? React.createElement(Component, { size, color, style: { width: size, height: size, tintColor: color } })
-      : React.createElement(RN.Text, { style: { color, fontSize: size, fontWeight: '700' } }, fallback)
+      : fallback
+        ? React.createElement(RN.Text, { style: { color, fontSize: size, fontWeight: '700' } }, fallback)
+        : null
 
-  const pillButton = (label: string, leading: any, onPress: () => void, disabled = false) =>
+  const optionButton = (label: string, Component: any, onPress: () => void, disabled = false) =>
     React.createElement(
       RN.Pressable,
       {
         onPress,
         disabled,
         style: {
-          minHeight: 58,
-          width: '100%',
-          borderRadius: 999,
-          backgroundColor: 'rgba(255, 255, 255, 0.08)',
-          borderColor: 'rgba(255, 255, 255, 0.14)',
+          height: 44,
+          borderRadius: 14,
+          paddingHorizontal: 14,
+          marginBottom: 8,
+          backgroundColor: 'rgba(255, 255, 255, 0.07)',
+          borderColor: 'rgba(255, 255, 255, 0.10)',
           borderWidth: 1,
           flexDirection: 'row',
           alignItems: 'center',
-          justifyContent: 'center',
-          gap: 12,
+          justifyContent: 'space-between',
           opacity: disabled ? 0.55 : 1,
-          marginTop: 12,
         },
       },
-      leading,
-      React.createElement(RN.Text, { style: { color: '#f2f3f5', fontSize: 16, fontWeight: '600' } }, label),
+      React.createElement(
+        RN.View,
+        { style: { flexDirection: 'row', alignItems: 'center', gap: 10 } },
+        icon(Component, null, '#ffffff', 18),
+        React.createElement(RN.Text, { style: { color: '#ffffff', fontSize: 14, fontWeight: '600' } }, label),
+      ),
+      React.createElement(RN.Text, { style: { fontSize: 16, color: '#72767d' } }, '›'),
     )
 
   const backdrop = { flex: 1, backgroundColor: 'rgba(0,0,0,0.55)', justifyContent: 'center', alignItems: 'center', paddingHorizontal: 22 }
   const card = {
-    width: '100%',
-    maxWidth: 420,
-    backgroundColor: 'rgba(18, 20, 26, 0.90)',
-    borderColor: 'rgba(255, 255, 255, 0.14)',
+    width: '82%',
+    maxWidth: 300,
+    backgroundColor: 'rgba(15, 17, 23, 0.96)',
+    borderColor: 'rgba(255, 255, 255, 0.12)',
     borderWidth: 1,
-    borderRadius: 24,
-    padding: 20,
+    borderRadius: 20,
+    paddingHorizontal: 16,
+    paddingVertical: 16,
   }
 
   const chooserModal = React.createElement(
@@ -411,17 +418,17 @@ function VoiceVmOverlay(props: any) {
       React.createElement(
         RN.View,
         { style: card },
-        React.createElement(RN.Text, { style: { color: '#ffffff', fontSize: 22, fontWeight: '700', textAlign: 'center' } }, 'Send Voice Message'),
-        React.createElement(RN.Text, { style: { color: '#aeb4c0', fontSize: 15, textAlign: 'center', marginTop: 7, marginBottom: 10 } }, 'Choose a file to convert'),
-        pillButton('Video (Gallery)', icon(VideoIconComp, '▣'), chooseVideo, busy),
-        pillButton('Audio / Voice File', icon(MicrophoneIconComp, '♩'), chooseAudio, busy),
+        React.createElement(RN.Text, { style: { color: '#ffffff', fontSize: 16, fontWeight: '700', textAlign: 'center' } }, 'Send Voice Message'),
+        React.createElement(RN.Text, { style: { color: '#949ba4', fontSize: 12, textAlign: 'center', marginTop: 2, marginBottom: 14 } }, 'Choose a file to convert'),
+        optionButton('Video (Gallery)', VideoIconComp, chooseVideo, busy),
+        optionButton('Audio / Voice File', MicrophoneIconComp, chooseAudio, busy),
         busy
           ? React.createElement(RN.ActivityIndicator, { color: '#b9c1d0', style: { marginTop: 16 } })
           : null,
         React.createElement(
           RN.Pressable,
-          { onPress: closeOverlay, disabled: busy, style: { alignItems: 'center', paddingTop: 19, paddingBottom: 2 } },
-          React.createElement(RN.Text, { style: { color: '#aeb4c0', fontSize: 15, fontWeight: '500' } }, 'Cancel'),
+          { onPress: closeOverlay, disabled: busy, style: { alignItems: 'center', marginTop: 4, paddingVertical: 6 } },
+          React.createElement(RN.Text, { style: { color: '#949ba4', fontSize: 13, fontWeight: '600' } }, 'Cancel'),
         ),
       ),
     ),
@@ -434,7 +441,7 @@ function VoiceVmOverlay(props: any) {
     const height = Math.max(5, Math.min(31, Math.round((magnitude / 255) * 31)))
     return React.createElement(RN.View, {
       key: `wave-${index}`,
-      style: { width: 3, height, borderRadius: 3, backgroundColor: 'rgba(220, 225, 235, 0.78)', marginHorizontal: 1 },
+      style: { width: 2.5, height: Math.min(18, height), borderRadius: 3, backgroundColor: 'rgba(220, 225, 235, 0.78)', marginHorizontal: 1 },
     })
   })
 
@@ -448,13 +455,14 @@ function VoiceVmOverlay(props: any) {
         RN.View,
         {
           style: {
-            minHeight: 92,
-            borderRadius: 28,
-            backgroundColor: 'rgba(18, 20, 26, 0.92)',
-            borderColor: 'rgba(255, 255, 255, 0.14)',
+            marginHorizontal: 12,
+            marginBottom: 14,
+            borderRadius: 24,
+            backgroundColor: 'rgba(15, 17, 23, 0.96)',
+            borderColor: 'rgba(255, 255, 255, 0.12)',
             borderWidth: 1,
-            paddingHorizontal: 12,
-            paddingVertical: 12,
+            paddingHorizontal: 10,
+            paddingVertical: 8,
             flexDirection: 'row',
             alignItems: 'center',
             gap: 10,
@@ -465,16 +473,16 @@ function VoiceVmOverlay(props: any) {
           {
             onPress: discardPreview,
             disabled: busy,
-            style: { width: 48, height: 48, borderRadius: 24, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.08)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.14)' },
+            style: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255, 255, 255, 0.07)' },
           },
-          icon(TrashIconComp, '⌫', '#e5e7eb', 20),
+          icon(TrashIconComp, null, '#f23f43', 17),
         ),
         React.createElement(
           RN.Pressable,
           {
             onPress: togglePreview,
             disabled: busy,
-            style: { width: 48, height: 48, borderRadius: 24, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.08)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.14)' },
+            style: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255, 255, 255, 0.10)' },
           },
           icon(playing ? PauseIconComp : PlayIconComp, playing ? 'Ⅱ' : '▶', '#f2f3f5', 20),
         ),
@@ -485,8 +493,8 @@ function VoiceVmOverlay(props: any) {
           React.createElement(
             RN.View,
             { style: { flexDirection: 'row', alignItems: 'center', minWidth: 0 } },
-            React.createElement(RN.Text, { style: { color: '#ffffff', fontSize: 17, fontWeight: '700', marginRight: 7, fontVariant: ['tabular-nums'] } }, formatDuration(preview?.durationSecs)),
-            React.createElement(RN.View, { style: { flex: 1, height: 34, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' } }, ...bars),
+            React.createElement(RN.Text, { style: { color: '#ffffff', fontSize: 13, fontWeight: '700', marginRight: 7, fontVariant: ['tabular-nums'] } }, formatDuration(preview?.durationSecs)),
+            React.createElement(RN.View, { style: { flex: 1, height: 20, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' } }, ...bars),
           ),
         ),
         React.createElement(
@@ -494,11 +502,11 @@ function VoiceVmOverlay(props: any) {
           {
             onPress: sendPreview,
             disabled: busy,
-            style: { width: 54, height: 54, borderRadius: 14, backgroundColor: '#5865F2', alignItems: 'center', justifyContent: 'center', opacity: busy ? 0.6 : 1 },
+            style: { width: 38, height: 38, borderRadius: 12, backgroundColor: '#5865F2', alignItems: 'center', justifyContent: 'center', opacity: busy ? 0.6 : 1 },
           },
           busy
             ? React.createElement(RN.ActivityIndicator, { color: '#ffffff' })
-            : icon(SendIconComp, '➤', '#ffffff', 24),
+            : icon(SendIconComp, null, '#ffffff', 18),
         ),
       ),
     ),
@@ -520,7 +528,7 @@ function wrapWithChatButton(tree: any, React: any, RN: any, storage: any) {
           color: 'interactive-normal',
           style: { width: 22, height: 22, tintColor: '#b5bac1' },
         })
-      : React.createElement(Text, { style: { fontSize: 18, color: '#b5bac1', fontWeight: '700' } }, '▶')
+      : null
 
     const btn = showButton ? React.createElement(
       Pressable,
@@ -634,10 +642,10 @@ export default plugin({
       if (lookupIcon) {
         VideoIconComp = lookupIcon('VideoIcon') || lookupIcon('FilmIcon')
         MicrophoneIconComp = lookupIcon('MicrophoneIcon')
-        TrashIconComp = lookupIcon('TrashIcon') || lookupIcon('DeleteIcon')
+        TrashIconComp = lookupIcon('TrashIcon')
         PlayIconComp = lookupIcon('PlayIcon')
         PauseIconComp = lookupIcon('PauseIcon')
-        SendIconComp = lookupIcon('SendIcon') || lookupIcon('ArrowUpIcon')
+        SendIconComp = lookupIcon('SendMessageIcon') || lookupIcon('ArrowSmallUpIcon')
       }
     } catch {}
 
