@@ -102,7 +102,7 @@ function getSettings(storage: any) {
   return Object.assign({}, DefaultSettings, storage?.cache || {})
 }
 
-function getCurrentChannelId(override?: string): string {
+function getActiveChannelId(override?: string): string {
   const store = SelectedChannelStore || valenced.discord?.stores?.SelectedChannelStore
   return (
     String(override || '').trim() ||
@@ -423,7 +423,7 @@ function VoiceVmOverlay() {
         ? explicitChannelId
         : isValidSnowflake(lastRenderedChatChannelId) && Date.now() - lastRenderedChatChannelAt < 60000
           ? lastRenderedChatChannelId
-          : getCurrentChannelId()
+          : getActiveChannelId()
       const permErr = checkVoiceMessagePermission(chId)
       if (permErr) {
         showErrorModalFn?.(permErr)
@@ -521,7 +521,7 @@ function VoiceVmOverlay() {
   }
 
   const pickVideo = async () => {
-    const chId = targetChannelId || getCurrentChannelId()
+    const chId = targetChannelId || getActiveChannelId()
     setChooserVisible(false)
     const picker = getVideoPicker()
     if (!picker?.openPicker) {
@@ -541,7 +541,7 @@ function VoiceVmOverlay() {
   }
 
   const pickAudio = async () => {
-    const chId = targetChannelId || getCurrentChannelId()
+    const chId = targetChannelId || getActiveChannelId()
     setChooserVisible(false)
     const docPicker = getDocPicker()
     if (!docPicker) {
