@@ -19,6 +19,7 @@ interface PreviewData {
 
 let RestAPI: any = null
 let SelectedChannelStore: any = null
+let RTCConnectionStore: any = null
 let ChannelStore: any = null
 let PermissionStore: any = null
 let DiscordPermissions: any = null
@@ -946,6 +947,32 @@ function wrapWithChatButton(tree: any, React: any, RN: any, storage: any) {
         accessibilityLabel: 'Send Video Voice Message',
         onPress: () => {
           if (hasOpenVideoModal()) return
+          try {
+            const RN = valenced.react?.ReactNative
+            const channelId = SelectedChannelStore?.getChannelId?.()
+            const voiceChannelId = SelectedChannelStore?.getVoiceChannelId?.()
+            const channelName = ChannelStore?.getChannel?.(channelId)?.name || 'dm'
+            const voiceChannelName = ChannelStore?.getChannel?.(voiceChannelId)?.name || 'none'
+            const children = Array.isArray(tree?.props?.children)
+              ? tree.props.children.slice(0, 2)
+              : tree?.props?.children ? [tree.props.children] : []
+            const childKeys = children.map((c: any) => Object.keys(c?.props || {}).join(',')).join(' | ')
+            const info = [
+              `getChannelId: ${channelId} (${channelName})`,
+              `getVoiceChannelId: ${voiceChannelId} (${voiceChannelName})`,
+              `rtcChannelId: ${RTCConnectionStore?.getChannelId?.()}`,
+              `lastFlux: ${lastFluxChannelId}`,
+              `treeKeys: ${Object.keys(tree?.props || {}).join(',')}`,
+              `childKeys: ${childKeys}`,
+            ].join('\\n')
+            if (RN?.Alert?.alert) {
+              RN.Alert.alert('VC Debug', info, [
+                { text: 'Continue', onPress: () => openChooserFn?.(detectedChannelId || undefined) },
+                { text: 'Cancel', style: 'cancel' },
+              ])
+              return
+            }
+          } catch {}
           if (openChooserFn) openChooserFn(detectedChannelId || undefined)
           else showToast('WAIT', 'Open a chat channel first')
         },
@@ -1075,6 +1102,7 @@ export default plugin({
       }
     }))
     cleanup(getModules(withProps('getChannel', 'hasChannel'), (m: any) => { ChannelStore = m }, { max: 1 }))
+    cleanup(getModules(withProps('getChannelId', 'getRTCConnectionId'), (m: any) => { RTCConnectionStore = m }, { max: 1 }))
     cleanup(getModules(withProps('can', 'computePermissions'), (m: any) => { PermissionStore = m }, { max: 1 }))
     cleanup(getModules(withProps('SEND_VOICE_MESSAGES', 'SEND_MESSAGES'), (m: any) => { DiscordPermissions = m }, { max: 1 }))
     cleanup(getModules(withProps('get', 'post', 'patch', 'del'), (m: any) => { RestAPI = m }, { max: 1 }))
