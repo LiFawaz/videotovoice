@@ -1,3 +1,4 @@
+typescript
 import { callNativeMethod } from '@valenced/modules/native'
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -41,6 +42,7 @@ let FluxDispatcher: any = null
 let FileModule: any = null
 let VideoIconComp: any = null
 let activeStorage: any = null
+let runtimeSettingsOverride: Record<string, boolean> = {}
 let builtInCommandsRef: any[] | null = null
 let registeredCommandIds: string[] = []
 let rightActionsHooked = false
@@ -80,7 +82,13 @@ function showToast(keySuffix: string, text: string) {
 }
 
 function getSettings(storage: any) {
-  return Object.assign({}, DefaultSettings, storage?.cache || {})
+  let stored: any = {}
+  try {
+    stored = (typeof storage?.get === 'function' ? storage.get() : null) || storage?.cache || {}
+  } catch {
+    stored = storage?.cache || {}
+  }
+  return Object.assign({}, DefaultSettings, stored, runtimeSettingsOverride)
 }
 
 function isSnowflake(v: unknown): v is string {
@@ -1276,60 +1284,71 @@ function hasOpenVideoModal(): boolean {
   return chooserModalOpen || convertingModalOpen || previewModalOpen || errorModalOpen
 }
 
+function ChatBarButtonOnly(props: { storage: any }) {
+  const React = valenced.react.React
+  const RN = valenced.react.ReactNative
+  const Pressable = RN.Pressable || RN.TouchableOpacity
+  const { Text } = RN
+  const storage = props?.storage || activeStorage
+  const liveState = typeof storage?.use === 'function'
+    ? Object.assign({}, DefaultSettings, storage.use(), runtimeSettingsOverride)
+    : getSettings(storage)
+
+  if (liveState.showChatButton === false || !Pressable || !Text) return null
+
+  const iconEl = VideoIconComp
+    ? React.createElement(VideoIconComp, {
+        size: 'md',
+        color: 'interactive-normal',
+        style: { width: 22, height: 22, tintColor: '#b5bac1' },
+      })
+    : React.createElement(Text, { style: { fontSize: 18, color: '#b5bac1', fontWeight: '700' } }, '▶')
+
+  return React.createElement(
+    Pressable,
+    {
+      key: 'lifawaz-videovm-btn',
+      hitSlop: { top: 8, bottom: 8, left: 6, right: 6 },
+      accessibilityLabel: 'Send Video Voice Message',
+      onPress: () => {
+        if (isSending || hasOpenVideoModal()) return
+        openChooser(getActiveChannelId())
+      },
+      style: {
+        width: 34,
+        height: 34,
+        alignItems: 'center',
+        justifyContent: 'center',
+        marginRight: 2,
+        backgroundColor: 'transparent',
+      },
+    },
+    iconEl,
+  )
+}
+
 function wrapWithChatButton(tree: any, React: any, RN: any, storage: any) {
   if (tree?.key === 'lifawaz-videovm-wrap') return tree
   try {
-    if (!getSettings(storage).showChatButton) return tree
-    const Pressable = RN.Pressable || RN.TouchableOpacity
-    const { View, Text } = RN
-    if (!Pressable || !View || !Text) return tree
-
-    const iconEl = VideoIconComp
-      ? React.createElement(VideoIconComp, {
-          size: 'md',
-          color: 'interactive-normal',
-          style: { width: 22, height: 22, tintColor: '#b5bac1' },
-        })
-      : React.createElement(Text, { style: { fontSize: 18, color: '#b5bac1', fontWeight: '700' } }, '▶')
-
-    const btn = React.createElement(
-      Pressable,
-      {
-        key: 'lifawaz-videovm-btn',
-        hitSlop: { top: 8, bottom: 8, left: 6, right: 6 },
-        accessibilityLabel: 'Send Video Voice Message',
-        onPress: () => {
-          if (isSending || hasOpenVideoModal()) return
-          openChooser(getActiveChannelId())
-        },
-        style: {
-          width: 34,
-          height: 34,
-          alignItems: 'center',
-          justifyContent: 'center',
-          marginRight: 2,
-          backgroundColor: 'transparent',
-        },
-      },
-      iconEl,
-    )
+    const { View } = RN
+    if (!View) return tree
 
     return React.createElement(
       View,
       { key: 'lifawaz-videovm-wrap', style: { flexDirection: 'row', alignItems: 'center' } },
       React.createElement(VoiceVmOverlay, { key: 'lifawaz-videovm-overlay' }),
-      btn,
+      React.createElement(ChatBarButtonOnly, { key: 'lifawaz-videovm-btn-slot', storage }),
       tree || null,
     )
   } catch {}
   return tree
 }
 
-function registerBuiltInCommands(cmds: any[], jsonStorage: any) {
-  if (!Array.isArray(cmds)) return
-  builtInCommandsRef = cmds
-  const cmd = {
-    id: 'lifawaz-videovm-videovoicemessage',
+const VOICE_VM_CMD_ID = 'lifawaz-videovm-videovoicemessage'
+
+function createBuiltInCommand(jsonStorage: any) {
+  return {
+    id: VOICE_VM_CMD_ID,
     applicationId: '-1',
     type: 1,
     inputType: 0,
@@ -1341,7 +1360,7 @@ function registerBuiltInCommands(cmds: any[], jsonStorage: any) {
     untranslatedDescription: 'Convert a video or audio file to OGG/Opus and send as a real voice message',
     options: [],
     execute: (_args: any, ctx: any) => {
-      if (!getSettings(jsonStorage).enableCommand) {
+      if (!getSettings(jsonStorage || activeStorage).enableCommand) {
         showToast('CMDOFF', '/videovoicemessage is disabled in settings')
         return
       }
@@ -1358,56 +1377,215 @@ function registerBuiltInCommands(cmds: any[], jsonStorage: any) {
       host.openChooser(freshChannelId)
     },
   }
-  const idx = cmds.findIndex(c => c?.id === cmd.id)
-  if (idx >= 0) cmds.splice(idx, 1)
-  cmds.push(cmd)
-  if (!registeredCommandIds.includes(cmd.id)) registeredCommandIds.push(cmd.id)
+}
+
+function syncBuiltInCommandRegistration(jsonStorage: any) {
+  if (!Array.isArray(builtInCommandsRef)) return
+  const enabled = getSettings(jsonStorage || activeStorage).enableCommand !== false
+  const idx = builtInCommandsRef.findIndex(c => c?.id === VOICE_VM_CMD_ID)
+  if (enabled) {
+    if (idx < 0) {
+      builtInCommandsRef.push(createBuiltInCommand(jsonStorage || activeStorage))
+    }
+    if (!registeredCommandIds.includes(VOICE_VM_CMD_ID)) registeredCommandIds.push(VOICE_VM_CMD_ID)
+  } else {
+    if (idx >= 0) {
+      builtInCommandsRef.splice(idx, 1)
+    }
+  }
+}
+
+function registerBuiltInCommands(cmds: any[], jsonStorage: any) {
+  if (!Array.isArray(cmds)) return
+  builtInCommandsRef = cmds
+  syncBuiltInCommandRegistration(jsonStorage)
+}
+
+function renderSlashBadgeIcon(React: any, View: any, color: string) {
+  return React.createElement(
+    View,
+    {
+      style: {
+        width: 20,
+        height: 20,
+        borderRadius: 6,
+        borderWidth: 1.5,
+        borderColor: color,
+        alignItems: 'center',
+        justifyContent: 'center',
+      },
+    },
+    React.createElement(View, {
+      style: {
+        width: 2,
+        height: 11,
+        borderRadius: 1,
+        backgroundColor: color,
+        transform: [{ rotate: '22deg' }],
+      },
+    }),
+  )
+}
+
+function renderWaveformPlayBadgeIcon(React: any, View: any, color: string) {
+  return React.createElement(
+    View,
+    { style: { width: 22, height: 18, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 2 } },
+    React.createElement(View, { style: { width: 2, height: 6, borderRadius: 1, backgroundColor: color } }),
+    React.createElement(View, { style: { width: 2, height: 12, borderRadius: 1, backgroundColor: color } }),
+    React.createElement(View, { style: { width: 2, height: 9, borderRadius: 1, backgroundColor: color } }),
+    React.createElement(View, { style: { width: 2, height: 14, borderRadius: 1, backgroundColor: color } }),
+    React.createElement(View, {
+      style: {
+        width: 0,
+        height: 0,
+        marginLeft: 1,
+        borderTopWidth: 4,
+        borderBottomWidth: 4,
+        borderLeftWidth: 6,
+        borderTopColor: 'transparent',
+        borderBottomColor: 'transparent',
+        borderLeftColor: color,
+      },
+    }),
+  )
+}
+
+function renderGlassBadge(React: any, View: any, iconEl: any) {
+  return React.createElement(
+    View,
+    {
+      style: {
+        width: 38,
+        height: 38,
+        borderRadius: 12,
+        backgroundColor: 'rgba(255, 255, 255, 0.11)',
+        borderWidth: 1,
+        borderColor: 'rgba(255, 255, 255, 0.28)',
+        alignItems: 'center',
+        justifyContent: 'center',
+        marginRight: 12,
+      },
+    },
+    iconEl,
+  )
 }
 
 function SettingsComponent(props: any) {
   const React = valenced.react.React
   const RN = valenced.react.ReactNative
+  const { View, Text, Switch } = RN
   const PageComp = valenced.components.Page
-  const Design = valenced.discord.design.Design
   const storage = props?.jsonStorage || props?.api?.jsonStorage || activeStorage
-  const state = storage?.use ? Object.assign({}, DefaultSettings, storage.use()) : getSettings(storage)
-  const setFlag = (key: string, val: boolean) => storage?.set?.({ [key]: !!val })
+  const state = storage?.use
+    ? Object.assign({}, DefaultSettings, storage.use(), runtimeSettingsOverride)
+    : getSettings(storage)
+  const setFlag = (key: string, val: boolean) => {
+    runtimeSettingsOverride[key] = !!val
+    try { storage?.set?.({ [key]: !!val }) } catch {}
+    if (key === 'enableCommand') {
+      syncBuiltInCommandRegistration(storage)
+    }
+  }
+
+  const renderRow = (
+    iconEl: any,
+    title: string,
+    subtitle: string,
+    value: boolean,
+    onChange: (v: boolean) => void,
+    isLast: boolean,
+  ) =>
+    React.createElement(
+      View,
+      {
+        style: {
+          paddingHorizontal: 14,
+          paddingVertical: 14,
+          flexDirection: 'row',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          borderBottomWidth: isLast ? 0 : 1,
+          borderBottomColor: 'rgba(255, 255, 255, 0.08)',
+        },
+      },
+      React.createElement(
+        View,
+        { style: { flex: 1, flexDirection: 'row', alignItems: 'center', paddingRight: 12 } },
+        renderGlassBadge(React, View, iconEl),
+        React.createElement(
+          View,
+          { style: { flex: 1 } },
+          React.createElement(Text, { style: { color: '#ffffff', fontSize: 15, fontWeight: '700' } }, title),
+          React.createElement(
+            Text,
+            { style: { color: '#949ba4', fontSize: 12, marginTop: 2, lineHeight: 16 } },
+            subtitle,
+          ),
+        ),
+      ),
+      React.createElement(Switch, {
+        value,
+        onValueChange: onChange,
+        trackColor: { false: 'rgba(255, 255, 255, 0.16)', true: '#5865F2' },
+        thumbColor: '#ffffff',
+      }),
+    )
 
   return React.createElement(
     PageComp,
     null,
     React.createElement(
-      Design.Stack,
-      { spacing: 16 },
+      View,
+      { style: { paddingHorizontal: 16, paddingTop: 14, paddingBottom: 24 } },
       React.createElement(
-        Design.TableRowGroup,
-        { title: 'Video Voice Message (Native OGG/Opus)' },
-        React.createElement(
-          RN.View,
-          { style: { padding: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' } },
-          React.createElement(RN.Text, { style: { color: '#ffffff', fontSize: 15, fontWeight: '600' } }, 'Show Chat Bar Button'),
-          React.createElement(RN.Switch, {
-            value: state.showChatButton !== false,
-            onValueChange: (v: boolean) => setFlag('showChatButton', v),
-          }),
+        Text,
+        {
+          style: {
+            color: '#949ba4',
+            fontSize: 12,
+            fontWeight: '700',
+            letterSpacing: 0.6,
+            marginBottom: 10,
+            marginLeft: 4,
+          },
+        },
+        'VIDEO VOICE MESSAGE (NATIVE OGG/OPUS)',
+      ),
+      React.createElement(
+        View,
+        {
+          style: {
+            borderRadius: 20,
+            backgroundColor: 'rgba(18, 20, 28, 0.88)',
+            borderWidth: 1,
+            borderColor: 'rgba(255, 255, 255, 0.16)',
+            overflow: 'hidden',
+          },
+        },
+        renderRow(
+          renderCameraIcon(React, View, '#f2f3f5'),
+          'Show Chat Bar Button',
+          'Adds a quick video message button directly to the chat input bar',
+          state.showChatButton !== false,
+          (v: boolean) => setFlag('showChatButton', v),
+          false,
         ),
-        React.createElement(
-          RN.View,
-          { style: { padding: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' } },
-          React.createElement(RN.Text, { style: { color: '#ffffff', fontSize: 15, fontWeight: '600' } }, 'Enable /videovoicemessage'),
-          React.createElement(RN.Switch, {
-            value: state.enableCommand !== false,
-            onValueChange: (v: boolean) => setFlag('enableCommand', v),
-          }),
+        renderRow(
+          renderSlashBadgeIcon(React, View, '#f2f3f5'),
+          'Enable /videovoicemessage',
+          'Allows sending video voice messages via slash command',
+          state.enableCommand !== false,
+          (v: boolean) => setFlag('enableCommand', v),
+          false,
         ),
-        React.createElement(
-          RN.View,
-          { style: { padding: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' } },
-          React.createElement(RN.Text, { style: { color: '#ffffff', fontSize: 15, fontWeight: '600' } }, 'Confirm & Preview Before Sending'),
-          React.createElement(RN.Switch, {
-            value: state.confirmSend !== false,
-            onValueChange: (v: boolean) => setFlag('confirmSend', v),
-          }),
+        renderRow(
+          renderWaveformPlayBadgeIcon(React, View, '#f2f3f5'),
+          'Confirm & Preview Before Sending',
+          'Review your converted audio and waveform before it sends',
+          state.confirmSend !== false,
+          (v: boolean) => setFlag('confirmSend', v),
+          true,
         ),
       ),
     ),
@@ -1525,6 +1703,7 @@ export default plugin({
   },
   stop() {
     activeStorage = null
+    runtimeSettingsOverride = {}
     isSending = false
     selectedChannelStores = []
     mountedModalHosts.length = 0
