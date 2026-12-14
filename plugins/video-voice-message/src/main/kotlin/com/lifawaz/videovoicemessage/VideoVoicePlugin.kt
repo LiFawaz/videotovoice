@@ -10,15 +10,22 @@ import android.media.MediaMuxer
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
+import android.os.Process
 import android.util.Base64
 import app.valenced.bridge.asDelegate
 import app.valenced.plugins.plugin
 import app.valenced.xposed.api.registerNativeMethod
 import org.json.JSONObject
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -28,6 +35,10 @@ private val playerLock = Any()
 private var previewPlayer: MediaPlayer? = null
 private var previewPath: String? = null
 private var pendingSeekMs: Int = 0
+
+private val workerPool = Executors.newFixedThreadPool(2)
+private val jobSeq = AtomicLong(0L)
+private val jobs = ConcurrentHashMap<String, String>()
 
 private fun releasePlayer() {
     synchronized(playerLock) {
@@ -46,21 +57,138 @@ private fun releasePlayer() {
 @Suppress("UNUSED")
 val videoVoicePlugin = plugin {
     start {
+        registerNativeMethod("${manifest.id}.startConvertToOgg") { rawArgs ->
+            val args = rawArgs.asDelegate()
+            val inputPath: String by args.string()
+            val jobId = "conv_${jobSeq.incrementAndGet()}"
+            jobs[jobId] = JSONObject().put("status", "running").toString()
+
+            val cacheDir = File(appInfo.dataDir, "cache")
+            workerPool.execute {
+                try {
+                    Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+                } catch (_: Throwable) {}
+                cleanupOldTempFiles(cacheDir)
+                val outFile = File(cacheDir, "videovm_${System.currentTimeMillis()}_${jobSeq.get()}.ogg")
+                try {
+                    cacheDir.mkdirs()
+                    val result = convertMediaToOggOpus(inputPath, outFile, cacheDir)
+                    jobs[jobId] = JSONObject().apply {
+                        put("status", "done")
+                        put("ok", true)
+                        put("path", outFile.absolutePath)
+                        put("fileSize", outFile.length())
+                        put("durationSecs", result.durationSecs)
+                        put("waveform", result.waveformBase64)
+                    }.toString()
+                } catch (e: Throwable) {
+                    try { outFile.delete() } catch (_: Throwable) {}
+                    jobs[jobId] = JSONObject().apply {
+                        put("status", "error")
+                        put("ok", false)
+                        put("error", e.message ?: e.javaClass.simpleName)
+                    }.toString()
+                }
+            }
+
+            JSONObject().apply {
+                put("ok", true)
+                put("jobId", jobId)
+            }.toString()
+        }
+
+        registerNativeMethod("${manifest.id}.pollConvertToOgg") { rawArgs ->
+            val args = rawArgs.asDelegate()
+            val jobId: String by args.string()
+            pollJob(jobId)
+        }
+
+        registerNativeMethod("${manifest.id}.startUploadOgg") { rawArgs ->
+            val args = rawArgs.asDelegate()
+            val filePath: String by args.string()
+            val uploadUrl: String by args.string()
+            val jobId = "up_${jobSeq.incrementAndGet()}"
+            jobs[jobId] = JSONObject().put("status", "running").toString()
+
+            workerPool.execute {
+                try {
+                    Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+                } catch (_: Throwable) {}
+                val file = File(filePath)
+                var conn: HttpURLConnection? = null
+                try {
+                    if (!file.exists() || file.length() <= 0L) {
+                        throw IllegalStateException("Converted OGG file is missing or empty")
+                    }
+                    conn = (URL(uploadUrl).openConnection() as HttpURLConnection).apply {
+                        requestMethod = "PUT"
+                        doOutput = true
+                        connectTimeout = 20_000
+                        readTimeout = 120_000
+                        setRequestProperty("Content-Type", "audio/ogg")
+                        setFixedLengthStreamingMode(file.length())
+                    }
+                    FileInputStream(file).use { fis ->
+                        conn.outputStream.use { os ->
+                            val buf = ByteArray(65536)
+                            while (true) {
+                                val read = fis.read(buf)
+                                if (read <= 0) break
+                                os.write(buf, 0, read)
+                            }
+                            os.flush()
+                        }
+                    }
+                    val code = conn.responseCode
+                    if (code !in 200..299) {
+                        throw IllegalStateException("Upload failed ($code)")
+                    }
+                    try { file.delete() } catch (_: Throwable) {}
+                    jobs[jobId] = JSONObject().apply {
+                        put("status", "done")
+                        put("ok", true)
+                        put("httpStatus", code)
+                    }.toString()
+                } catch (e: Throwable) {
+                    jobs[jobId] = JSONObject().apply {
+                        put("status", "error")
+                        put("ok", false)
+                        put("error", e.message ?: e.javaClass.simpleName)
+                    }.toString()
+                } finally {
+                    try { conn?.disconnect() } catch (_: Throwable) {}
+                }
+            }
+
+            JSONObject().apply {
+                put("ok", true)
+                put("jobId", jobId)
+            }.toString()
+        }
+
+        registerNativeMethod("${manifest.id}.pollUploadOgg") { rawArgs ->
+            val args = rawArgs.asDelegate()
+            val jobId: String by args.string()
+            pollJob(jobId)
+        }
+
         registerNativeMethod("${manifest.id}.convertToOgg") { rawArgs ->
             val args = rawArgs.asDelegate()
             val inputPath: String by args.string()
+            val cacheDir = File(appInfo.dataDir, "cache")
+            val outFile = File(cacheDir, "videovm_${System.currentTimeMillis()}.ogg")
             try {
-                val cacheDir = File(appInfo.dataDir, "cache")
                 cacheDir.mkdirs()
-                val outFile = File(cacheDir, "videovm_${System.currentTimeMillis()}.ogg")
                 val result = convertMediaToOggOpus(inputPath, outFile, cacheDir)
                 JSONObject().apply {
                     put("ok", true)
                     put("path", outFile.absolutePath)
+                    put("fileSize", outFile.length())
                     put("durationSecs", result.durationSecs)
                     put("waveform", result.waveformBase64)
                 }.toString()
             } catch (e: Throwable) {
+                try { outFile.delete() } catch (_: Throwable) {}
                 JSONObject().apply {
                     put("ok", false)
                     put("error", e.message ?: e.javaClass.simpleName)
@@ -173,6 +301,29 @@ val videoVoicePlugin = plugin {
     }
 }
 
+private fun pollJob(jobId: String): String {
+    val state = jobs[jobId] ?: return JSONObject().apply {
+        put("status", "error")
+        put("ok", false)
+        put("error", "Unknown job")
+    }.toString()
+    if (!state.contains("\"status\":\"running\"")) {
+        jobs.remove(jobId)
+    }
+    return state
+}
+
+private fun cleanupOldTempFiles(cacheDir: File) {
+    try {
+        val cutoff = System.currentTimeMillis() - 30 * 60 * 1000L
+        cacheDir.listFiles()?.forEach { f ->
+            if ((f.name.startsWith("videovm_") && f.name.endsWith(".ogg") || f.name.startsWith("videovm_in_")) && f.lastModified() < cutoff) {
+                try { f.delete() } catch (_: Throwable) {}
+            }
+        }
+    } catch (_: Throwable) {}
+}
+
 private data class ConvertResult(
     val durationSecs: Double,
     val waveformBase64: String
@@ -187,7 +338,7 @@ private fun resolveContentUriToTemp(uriStr: String, cacheDir: File): File {
     val tempFile = File(cacheDir, "videovm_in_${System.currentTimeMillis()}.tmp")
     app.contentResolver.openInputStream(uri)?.use { input ->
         FileOutputStream(tempFile).use { output ->
-            input.copyTo(output)
+            input.copyTo(output, 65536)
         }
     } ?: throw IllegalStateException("Unable to read selected file")
     return tempFile
@@ -242,15 +393,16 @@ private fun convertMediaToOggOpus(inputUriOrPath: String, outFile: File, cacheDi
         var inChannels = if (inputFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
             inputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
         } else 2
+
         val targetSampleRate = 48000
-        val targetChannels = if (inChannels >= 2) 2 else 1
+        val targetChannels = 1
 
         decoder = MediaCodec.createDecoderByType(inputMime)
         decoder.configure(inputFormat, null, null, 0)
         decoder.start()
 
         val encFormat = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_OPUS, targetSampleRate, targetChannels).apply {
-            setInteger(MediaFormat.KEY_BIT_RATE, 48000)
+            setInteger(MediaFormat.KEY_BIT_RATE, 32000)
             setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
         }
         encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS)
@@ -274,12 +426,17 @@ private fun convertMediaToOggOpus(inputUriOrPath: String, outFile: File, cacheDi
             max(1_000_000L, inputFormat.getLong(MediaFormat.KEY_DURATION))
         } else 60_000_000L
 
-        val timeoutUs = 10_000L
+        var pcmScratch = ByteArray(16384)
+        var inShortsScratch = ShortArray(8192)
+        var outScratch = ByteArray(32768)
 
         while (!encoderDone) {
+            var madeProgress = false
+
             if (!extractorDone) {
-                val inIdx = decoder.dequeueInputBuffer(timeoutUs)
+                val inIdx = decoder.dequeueInputBuffer(0L)
                 if (inIdx >= 0) {
+                    madeProgress = true
                     val buf = decoder.getInputBuffer(inIdx)!!
                     val size = extractor.readSampleData(buf, 0)
                     if (size < 0) {
@@ -293,8 +450,9 @@ private fun convertMediaToOggOpus(inputUriOrPath: String, outFile: File, cacheDi
             }
 
             if (!decoderDone) {
-                val outIdx = decoder.dequeueOutputBuffer(decInfo, timeoutUs)
+                val outIdx = decoder.dequeueOutputBuffer(decInfo, 0L)
                 if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    madeProgress = true
                     val outFmt = decoder.outputFormat
                     if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
                         inSampleRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
@@ -303,39 +461,74 @@ private fun convertMediaToOggOpus(inputUriOrPath: String, outFile: File, cacheDi
                         inChannels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
                     }
                 } else if (outIdx >= 0) {
+                    madeProgress = true
                     val decBuf = decoder.getOutputBuffer(outIdx)!!
                     val isEos = (decInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
 
                     if (decInfo.size > 0) {
+                        if (pcmScratch.size < decInfo.size) {
+                            pcmScratch = ByteArray(decInfo.size)
+                        }
                         decBuf.position(decInfo.offset)
                         decBuf.limit(decInfo.offset + decInfo.size)
-                        val pcmBytes = ByteArray(decInfo.size)
-                        decBuf.get(pcmBytes)
+                        decBuf.get(pcmScratch, 0, decInfo.size)
 
-                        val resampled = resamplePcm16(pcmBytes, inSampleRate, inChannels, targetSampleRate, targetChannels)
+                        val inFrames = decInfo.size / (2 * max(1, inChannels))
+                        val outFrames = if (inFrames <= 0) 0 else if (inSampleRate == targetSampleRate) inFrames else max(1, ((inFrames.toLong() * targetSampleRate) / max(1, inSampleRate)).toInt())
+                        val resampledBytesLen = outFrames * 2
 
-                        val bucket = min(63, max(0, ((decInfo.presentationTimeUs.toDouble() / estDurationUs.toDouble()) * 64.0).toInt()))
-                        val sCount = resampled.size / 2
-                        if (sCount > 0) {
-                            var sumAbs = 0.0
-                            val sb = ByteBuffer.wrap(resampled).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
-                            for (k in 0 until sCount) {
-                                sumAbs += abs(sb.get(k).toInt())
+                        val feedBuf: ByteArray
+                        if (inSampleRate == targetSampleRate && inChannels == 1) {
+                            feedBuf = pcmScratch
+                        } else {
+                            if (inShortsScratch.size < inFrames * max(1, inChannels)) {
+                                inShortsScratch = ShortArray(inFrames * max(1, inChannels))
                             }
-                            waveformBuckets[bucket] += (sumAbs / sCount)
-                            waveformCounts[bucket]++
+                            if (outScratch.size < resampledBytesLen) {
+                                outScratch = ByteArray(resampledBytesLen)
+                            }
+                            resampleToMonoPcm16(
+                                pcmScratch,
+                                decInfo.size,
+                                inSampleRate,
+                                max(1, inChannels),
+                                targetSampleRate,
+                                inShortsScratch,
+                                outScratch,
+                                outFrames
+                            )
+                            feedBuf = outScratch
+                        }
+
+                        if (outFrames > 0) {
+                            val bucket = min(63, max(0, ((decInfo.presentationTimeUs.toDouble() / estDurationUs.toDouble()) * 64.0).toInt()))
+                            val step = max(1, outFrames / 48)
+                            var sumAbs = 0L
+                            var sampled = 0
+                            var s = 0
+                            while (s < outFrames) {
+                                val bi = s * 2
+                                val sample = ((feedBuf[bi + 1].toInt() shl 8) or (feedBuf[bi].toInt() and 0xFF)).toShort().toInt()
+                                sumAbs += abs(sample)
+                                sampled++
+                                s += step
+                            }
+                            if (sampled > 0) {
+                                waveformBuckets[bucket] += (sumAbs.toDouble() / sampled.toDouble())
+                                waveformCounts[bucket]++
+                            }
                         }
 
                         var offset = 0
-                        while (offset < resampled.size) {
-                            val encInIdx = encoder.dequeueInputBuffer(timeoutUs)
+                        while (offset < resampledBytesLen) {
+                            val encInIdx = encoder.dequeueInputBuffer(0L)
                             if (encInIdx >= 0) {
                                 val encInBuf = encoder.getInputBuffer(encInIdx)!!
                                 encInBuf.clear()
-                                val chunk = min(encInBuf.remaining(), resampled.size - offset)
-                                encInBuf.put(resampled, offset, chunk)
+                                val chunk = min(encInBuf.remaining(), resampledBytesLen - offset)
+                                encInBuf.put(feedBuf, offset, chunk)
                                 val ptsUs = (totalSamplesOut * 1_000_000L) / targetSampleRate
-                                totalSamplesOut += (chunk / (2 * targetChannels))
+                                totalSamplesOut += (chunk / 2)
                                 encoder.queueInputBuffer(encInIdx, 0, chunk, ptsUs, 0)
                                 offset += chunk
                             } else {
@@ -343,6 +536,7 @@ private fun convertMediaToOggOpus(inputUriOrPath: String, outFile: File, cacheDi
                                     muxerTrack = track
                                     muxerStarted = true
                                 }, { muxerStarted }, { muxerTrack }, { encoderDone = true })
+                                Thread.sleep(1L)
                             }
                         }
                     }
@@ -351,7 +545,7 @@ private fun convertMediaToOggOpus(inputUriOrPath: String, outFile: File, cacheDi
                     if (isEos) {
                         decoderDone = true
                         while (true) {
-                            val encInIdx = encoder.dequeueInputBuffer(timeoutUs)
+                            val encInIdx = encoder.dequeueInputBuffer(0L)
                             if (encInIdx >= 0) {
                                 val ptsUs = (totalSamplesOut * 1_000_000L) / targetSampleRate
                                 encoder.queueInputBuffer(encInIdx, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
@@ -361,15 +555,22 @@ private fun convertMediaToOggOpus(inputUriOrPath: String, outFile: File, cacheDi
                                 muxerTrack = track
                                 muxerStarted = true
                             }, { muxerStarted }, { muxerTrack }, { encoderDone = true })
+                            Thread.sleep(1L)
                         }
                     }
                 }
             }
 
-            drainEncoder(encoder, encInfo, muxer, { track ->
-                muxerTrack = track
-                muxerStarted = true
-            }, { muxerStarted }, { muxerTrack }, { encoderDone = true })
+            if (drainEncoder(encoder, encInfo, muxer, { track ->
+                    muxerTrack = track
+                    muxerStarted = true
+                }, { muxerStarted }, { muxerTrack }, { encoderDone = true })) {
+                madeProgress = true
+            }
+
+            if (!madeProgress && !encoderDone) {
+                Thread.sleep(1L)
+            }
         }
 
         val durSecs = max(1.0, min(1200.0, ((totalSamplesOut.toDouble() / targetSampleRate.toDouble()) * 100.0).roundToInt() / 100.0))
@@ -399,16 +600,19 @@ private inline fun drainEncoder(
     isStarted: () -> Boolean,
     getTrack: () -> Int,
     onEos: () -> Unit
-) {
+): Boolean {
+    var drained = false
     while (true) {
-        val outIdx = encoder.dequeueOutputBuffer(encInfo, 2_000L)
+        val outIdx = encoder.dequeueOutputBuffer(encInfo, 0L)
         if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+            drained = true
             if (!isStarted()) {
                 val track = muxer.addTrack(encoder.outputFormat)
                 muxer.start()
                 onStart(track)
             }
         } else if (outIdx >= 0) {
+            drained = true
             val outBuf = encoder.getOutputBuffer(outIdx)!!
             if ((encInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
                 encInfo.size = 0
@@ -428,39 +632,69 @@ private inline fun drainEncoder(
             break
         }
     }
+    return drained
 }
 
-private fun resamplePcm16(
+private fun resampleToMonoPcm16(
     inputBytes: ByteArray,
+    inputByteLen: Int,
     inRate: Int,
     inChannels: Int,
     outRate: Int,
-    outChannels: Int
-): ByteArray {
-    val inFrames = inputBytes.size / (2 * max(1, inChannels))
-    if (inFrames <= 0) return ByteArray(0)
-    if (inRate == outRate && inChannels == outChannels) return inputBytes
+    inShorts: ShortArray,
+    outBytes: ByteArray,
+    outFrames: Int
+) {
+    val inFrames = inputByteLen / (2 * inChannels)
+    if (inFrames <= 0 || outFrames <= 0) return
 
-    val inShorts = ShortArray(inFrames * inChannels)
-    ByteBuffer.wrap(inputBytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(inShorts)
+    ByteBuffer.wrap(inputBytes, 0, inFrames * inChannels * 2)
+        .order(ByteOrder.LITTLE_ENDIAN)
+        .asShortBuffer()
+        .get(inShorts, 0, inFrames * inChannels)
 
-    val outFrames = max(1, ((inFrames.toLong() * outRate) / max(1, inRate)).toInt())
-    val outBytes = ByteArray(outFrames * outChannels * 2)
-    val outBuf = ByteBuffer.wrap(outBytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
-
-    val ratio = inFrames.toDouble() / outFrames.toDouble()
-    for (f in 0 until outFrames) {
-        val srcPos = min((inFrames - 1).toDouble(), f * ratio)
-        val idx0 = srcPos.toInt()
-        val idx1 = min(inFrames - 1, idx0 + 1)
-        val frac = srcPos - idx0
-        for (c in 0 until outChannels) {
-            val srcC = min(inChannels - 1, c)
-            val s0 = inShorts[idx0 * inChannels + srcC].toDouble()
-            val s1 = inShorts[idx1 * inChannels + srcC].toDouble()
-            val sample = (s0 + (s1 - s0) * frac).roundToInt().coerceIn(-32768, 32767).toShort()
-            outBuf.put(f * outChannels + c, sample)
+    if (inRate == outRate) {
+        for (f in 0 until outFrames) {
+            val sample = if (inChannels >= 2) {
+                val base = f * inChannels
+                ((inShorts[base].toInt() + inShorts[base + 1].toInt()) shr 1)
+            } else {
+                inShorts[f].toInt()
+            }
+            val bi = f * 2
+            outBytes[bi] = (sample and 0xFF).toByte()
+            outBytes[bi + 1] = ((sample shr 8) and 0xFF).toByte()
         }
+        return
     }
-    return outBytes
+
+    val stepFp = ((inFrames.toLong() shl 16) / outFrames)
+    val maxSrcFp = ((inFrames - 1).toLong() shl 16)
+    var srcFp = 0L
+
+    for (f in 0 until outFrames) {
+        val clampedFp = if (srcFp > maxSrcFp) maxSrcFp else srcFp
+        val idx0 = (clampedFp ushr 16).toInt()
+        val idx1 = if (idx0 + 1 < inFrames) idx0 + 1 else idx0
+        val frac = (clampedFp and 0xFFFFL).toInt()
+
+        val s0 = if (inChannels >= 2) {
+            val b0 = idx0 * inChannels
+            (inShorts[b0].toInt() + inShorts[b0 + 1].toInt()) shr 1
+        } else {
+            inShorts[idx0].toInt()
+        }
+        val s1 = if (inChannels >= 2) {
+            val b1 = idx1 * inChannels
+            (inShorts[b1].toInt() + inShorts[b1 + 1].toInt()) shr 1
+        } else {
+            inShorts[idx1].toInt()
+        }
+
+        val sample = (s0 + (((s1 - s0) * frac) shr 16)).coerceIn(-32768, 32767)
+        val bi = f * 2
+        outBytes[bi] = (sample and 0xFF).toByte()
+        outBytes[bi + 1] = ((sample shr 8) and 0xFF).toByte()
+        srcFp += stepFp
+    }
 }
