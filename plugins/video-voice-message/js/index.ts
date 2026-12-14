@@ -88,28 +88,23 @@ function readStoreChannelId(): string {
 
 function getActiveChannelId(): string {
   const storeCid = readStoreChannelId()
-  if (isSnowflake(storeCid)) {
-    if (storeCid !== lastObservedStoreChannelId) {
-      lastObservedStoreChannelId = storeCid
-      lastSelectAt = Date.now()
-    }
-    lastValidChannelId = storeCid
+  const fluxCid = lastFluxChannelId
+  const validCid = lastValidChannelId
+
+  if (isSnowflake(storeCid) && storeCid !== lastObservedStoreChannelId) {
+    lastObservedStoreChannelId = storeCid
+    lastSelectAt = Date.now()
   }
-  const fluxCid = isSnowflake(lastFluxChannelId) ? lastFluxChannelId : ''
-  if (fluxCid && lastFluxAt > lastSelectAt) {
-    lastValidChannelId = fluxCid
-    return fluxCid
-  }
-  if (!isSnowflake(storeCid) && !fluxCid) {
-    return isSnowflake(lastValidChannelId) ? lastValidChannelId : ''
-  }
-  const channelId = [storeCid, fluxCid, lastObservedStoreChannelId, lastValidChannelId].find(isSnowflake) || ''
-  if (isSnowflake(channelId)) lastValidChannelId = channelId
+
+  // Any valid channel ID from the store, Flux, or cached fallback is sufficient.
+  // Event ordering must never discard a valid ID and produce a false no-channel result.
+  const channelId = [storeCid, fluxCid, validCid, lastObservedStoreChannelId].find(isSnowflake) || ''
+  if (channelId) lastValidChannelId = channelId
   return channelId
 }
 
 function getNoChannelMessage(): string {
-  return `No channel (stores=${selectedChannelStores.length}, store=${readStoreChannelId()}, flux=${lastFluxChannelId}, valid=${lastValidChannelId})`
+  return 'Open a chat channel first'
 }
 
 function checkVoiceMessagePermission(channelId: string): string | null {
@@ -428,9 +423,12 @@ function VoiceVmOverlay() {
       if (chooserModalOpen || previewModalOpen || errorModalOpen) return
       setErrorOpen(String(msg || ''))
     }
-    openChooserFn = () => {
+    openChooserFn = (requestedChannelId?: string) => {
       if (isSending || chooserModalOpen || previewModalOpen || errorModalOpen) return
-      const chId = getActiveChannelId()
+      const activeChannelId = getActiveChannelId()
+      const chId = isSnowflake(activeChannelId)
+        ? activeChannelId
+        : (isSnowflake(requestedChannelId) ? requestedChannelId : '')
       if (isSnowflake(chId)) lastValidChannelId = chId
       if (!isSnowflake(chId)) {
         showToast('NOCHANNEL', getNoChannelMessage())
@@ -976,8 +974,8 @@ function wrapWithChatButton(tree: any, React: any, RN: any, storage: any) {
             showToast('NOCHANNEL', getNoChannelMessage())
             return
           }
-          if (openChooserFn) openChooserFn()
-          else showToast('NOCHANNEL', getNoChannelMessage())
+          if (openChooserFn) openChooserFn(freshChannelId)
+          else showToast('NOTREADY', 'Video voice menu is still loading. Try again.')
         },
         style: {
           width: 34,
@@ -1027,8 +1025,8 @@ function registerBuiltInCommands(cmds: any[], jsonStorage: any) {
         showToast('NOCHANNEL', getNoChannelMessage())
         return
       }
-      if (openChooserFn) openChooserFn()
-      else showToast('NOCHANNEL', getNoChannelMessage())
+      if (openChooserFn) openChooserFn(freshChannelId)
+      else showToast('NOTREADY', 'Video voice menu is still loading. Try again.')
     },
   }
   const idx = cmds.findIndex(c => c?.id === cmd.id)
