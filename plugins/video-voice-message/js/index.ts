@@ -912,22 +912,6 @@ function VoiceVmOverlay() {
   )
 }
 
-function extractChannelIdFromFiber(node: any): string {
-  let fiber = node?._owner
-  let steps = 0
-  while (fiber && steps < 40) {
-    const candidates = [fiber.pendingProps, fiber.memoizedProps, fiber.stateNode?.props]
-    for (const props of candidates) {
-      if (!props || typeof props !== 'object') continue
-      const cid = props.channelId ?? props.channel?.id ?? props.threadId ?? props.chatChannelId
-      if (isSnowflake(cid)) return cid
-    }
-    fiber = fiber.return
-    steps++
-  }
-  return ''
-}
-
 function hasOpenVideoModal(): boolean {
   return chooserModalOpen || previewModalOpen || errorModalOpen
 }
@@ -1181,6 +1165,7 @@ export default plugin({
   },
   stop() {
     activeStorage = null
+    isSending = false
     selectedChannelStores = []
     FluxDispatcher = null
     lastObservedStoreChannelId = ''
