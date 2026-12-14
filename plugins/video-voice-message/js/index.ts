@@ -35,13 +35,13 @@ let chooserModalOpen = false
 let previewModalOpen = false
 let errorModalOpen = false
 let isSending = false
-let lastValidChannelId = ''
-let openChooserFn: ((channelId?: string) => void) | null = null
-let lastObservedStoreChannelId = ''
-let lastSelectChannelId = ''
+let lastObservedStoreChannelId: string | null = null
 let lastSelectAt = 0
-let lastFluxChannelId = ''
+let lastFluxChannelId: string | null = null
 let lastFluxAt = 0
+let lastValidChannelId: string | null = null
+const subscribedDispatchers = new Set<any>()
+let openChooserFn: ((channelId?: string) => void) | null = null
 const patches: Array<() => void> = []
 let showErrorModalFn: ((msg: string) => void) | null = null
 
@@ -60,51 +60,50 @@ function getSettings(storage: any) {
   return Object.assign({}, DefaultSettings, storage?.cache || {})
 }
 
-function isSnowflake(value: any): value is string {
-  return typeof value === 'string' && /^\d{17,21}$/.test(value)
+function isSnowflake(v: unknown): v is string {
+  return typeof v === 'string' && /^\d{17,21}$/.test(v)
 }
 
-function readStoreChannelId(): string {
-  for (const m of selectedChannelStores) {
-    if (!m) continue
+function readStoreChannelId(): string | null {
+  for (const s of selectedChannelStores) {
     try {
-      const cid = m?.getChannelId?.()
-      if (isSnowflake(cid)) return cid
-    } catch {}
-    try {
-      const cid = m?.getCurrentlySelectedChannelId?.()
-      if (isSnowflake(cid)) return cid
-    } catch {}
-    try {
-      const cid = m?.getLastSelectedChannelId?.()
-      if (isSnowflake(cid)) return cid
-    } catch {}
-    try {
-      const cid = m?.getVoiceChannelId?.()
-      if (isSnowflake(cid)) return cid
+      const candidates = [
+        s?.getChannelId?.(),
+        s?.getCurrentlySelectedChannelId?.(),
+        s?.getLastSelectedChannelId?.(),
+        s?.getVoiceChannelId?.(),
+      ]
+      for (const c of candidates) {
+        if (isSnowflake(c)) return c
+      }
     } catch {}
   }
-  return ''
+  return null
 }
 
-function getActiveChannelId(): string {
+function getActiveChannelId(): string | null {
   const storeCid = readStoreChannelId()
-
   if (isSnowflake(storeCid) && storeCid !== lastObservedStoreChannelId) {
     lastObservedStoreChannelId = storeCid
     lastSelectAt = Date.now()
     lastValidChannelId = storeCid
   }
-
   if (isSnowflake(lastFluxChannelId) && lastFluxAt > lastSelectAt) {
     return lastFluxChannelId
   }
-
-  return [storeCid, lastFluxChannelId, lastObservedStoreChannelId, lastValidChannelId].find(isSnowflake) || ''
+  if (isSnowflake(storeCid)) return storeCid
+  if (isSnowflake(lastFluxChannelId)) return lastFluxChannelId
+  if (isSnowflake(lastObservedStoreChannelId)) return lastObservedStoreChannelId
+  return isSnowflake(lastValidChannelId) ? lastValidChannelId : null
 }
 
 function getNoChannelMessage(): string {
   return 'Open a chat channel first'
+}
+
+function openChooser(channelId: string | null) {
+  if (openChooserFn) openChooserFn(channelId || undefined)
+  else showToast('NOTREADY', 'Video voice menu is still loading. Try again.')
 }
 
 function checkVoiceMessagePermission(channelId: string): string | null {
@@ -968,14 +967,8 @@ function wrapWithChatButton(tree: any, React: any, RN: any, storage: any) {
         hitSlop: { top: 8, bottom: 8, left: 6, right: 6 },
         accessibilityLabel: 'Send Video Voice Message',
         onPress: () => {
-          if (isSending || hasOpenVideoModal()) return
-          const freshChannelId = getActiveChannelId()
-          if (!isSnowflake(freshChannelId)) {
-            showToast('NOCHANNEL', getNoChannelMessage())
-            return
-          }
-          if (openChooserFn) openChooserFn(freshChannelId)
-          else showToast('NOTREADY', 'Video voice menu is still loading. Try again.')
+          if (isSending || chooserModalOpen || previewModalOpen || errorModalOpen) return
+          openChooser(getActiveChannelId())
         },
         style: {
           width: 34,
@@ -1101,13 +1094,13 @@ export default plugin({
       if (lookupIcon) VideoIconComp = lookupIcon('VideoIcon') || lookupIcon('FilmIcon') || lookupIcon('MicrophoneIcon')
     } catch {}
 
-    const addSelectedChannelStore = (m: any, source: string) => {
-      if (!m || selectedChannelStores.includes(m)) return
-      selectedChannelStores.push(m)
-      console.log(`[VideoVoiceMessage] SelectedChannelStore matched via ${source}; stores=${selectedChannelStores.length}`)
+    const addStore = (m: any) => {
+      if (m && typeof m.getChannelId === 'function' && !selectedChannelStores.includes(m)) {
+        selectedChannelStores.push(m)
+      }
     }
-    cleanup(getModules(withProps('getVoiceChannelId', 'getChannelId'), (m: any) => addSelectedChannelStore(m, 'getVoiceChannelId + getChannelId')))
-    cleanup(getModules(withProps('getChannelId', 'getLastSelectedChannelId'), (m: any) => addSelectedChannelStore(m, 'getChannelId + getLastSelectedChannelId')))
+    cleanup(getModules(withProps('getVoiceChannelId', 'getChannelId'), addStore))
+    cleanup(getModules(withProps('getChannelId', 'getLastSelectedChannelId'), addStore))
     cleanup(getModules(withProps('getChannel', 'hasChannel'), (m: any) => { ChannelStore = m }, { max: 1 }))
     cleanup(getModules(withProps('getChannelId', 'getRTCConnectionId'), (m: any) => { RTCConnectionStore = m }, { max: 1 }))
     cleanup(getModules(withProps('can', 'computePermissions'), (m: any) => { PermissionStore = m }, { max: 1 }))
@@ -1117,52 +1110,43 @@ export default plugin({
       PendingReplyStore = store
     }, { max: 1 }))
 
-    const subscribedDispatchers = new Set<any>()
-    cleanup(getModules(withProps('dispatch', 'subscribe'), (m: any) => {
-      if (typeof m?.subscribe !== 'function' || typeof m?.dispatch !== 'function') return
-      if (subscribedDispatchers.has(m)) return
-      subscribedDispatchers.add(m)
-      if (!FluxDispatcher) FluxDispatcher = m
-
-      const onChannelSelect = (action: any) => {
+    cleanup(getModules(withProps('dispatch', 'subscribe'), (disp: any) => {
+      if (!disp || typeof disp.subscribe !== 'function' || subscribedDispatchers.has(disp)) return
+      subscribedDispatchers.add(disp)
+      if (!FluxDispatcher) FluxDispatcher = disp
+      const onSelect = (action: any) => {
         const cid = action?.channelId
         if (isSnowflake(cid)) {
-          lastSelectChannelId = cid
+          lastObservedStoreChannelId = cid
           lastSelectAt = Date.now()
           lastValidChannelId = cid
         }
       }
-      const onFluxChannel = (action: any) => {
+      const onFluxChat = (action: any) => {
         if (action?.type === 'LOAD_MESSAGES_SUCCESS' && (action?.isBefore || action?.isAfter)) return
         const cid = action?.channelId
         if (isSnowflake(cid)) {
           lastFluxChannelId = cid
-          lastValidChannelId = cid
           lastFluxAt = Date.now()
+          lastValidChannelId = cid
         }
       }
-
-      const fluxEvents = [
-        'VOICE_CHANNEL_SELECT',
-        'LOAD_MESSAGES',
-        'LOAD_MESSAGES_SUCCESS',
-        'CHANNEL_PRELOAD',
-        'ACK_MESSAGES',
-      ]
-      try {
-        m.subscribe('CHANNEL_SELECT', onChannelSelect)
-        for (const event of fluxEvents) m.subscribe(event, onFluxChannel)
-        const unsubscribe = () => {
-          try { m.unsubscribe('CHANNEL_SELECT', onChannelSelect) } catch {}
-          for (const event of fluxEvents) {
-            try { m.unsubscribe(event, onFluxChannel) } catch {}
-          }
-          subscribedDispatchers.delete(m)
-          if (FluxDispatcher === m) FluxDispatcher = null
-        }
-        patches.push(unsubscribe)
-        cleanup(unsubscribe)
-      } catch {}
+      disp.subscribe('CHANNEL_SELECT', onSelect)
+      disp.subscribe('LOAD_MESSAGES_SUCCESS', onFluxChat)
+      disp.subscribe('LOAD_MESSAGES', onFluxChat)
+      disp.subscribe('VOICE_CHANNEL_SELECT', onFluxChat)
+      disp.subscribe('CHANNEL_PRELOAD', onFluxChat)
+      disp.subscribe('ACK_MESSAGES', onFluxChat)
+      cleanup(() => {
+        try {
+          disp.unsubscribe?.('CHANNEL_SELECT', onSelect)
+          disp.unsubscribe?.('LOAD_MESSAGES_SUCCESS', onFluxChat)
+          disp.unsubscribe?.('LOAD_MESSAGES', onFluxChat)
+          disp.unsubscribe?.('VOICE_CHANNEL_SELECT', onFluxChat)
+          disp.unsubscribe?.('CHANNEL_PRELOAD', onFluxChat)
+          disp.unsubscribe?.('ACK_MESSAGES', onFluxChat)
+        } catch {}
+      })
     }))
 
     FileModule = valenced.discord?.native?.FileModule || RN?.NativeModules?.DCDFileManager || RN?.NativeModules?.FileModule || null
@@ -1205,13 +1189,13 @@ export default plugin({
     activeStorage = null
     isSending = false
     selectedChannelStores = []
+    subscribedDispatchers.clear()
     FluxDispatcher = null
-    lastObservedStoreChannelId = ''
-    lastSelectChannelId = ''
+    lastObservedStoreChannelId = null
     lastSelectAt = 0
-    lastFluxChannelId = ''
+    lastFluxChannelId = null
     lastFluxAt = 0
-    lastValidChannelId = ''
+    lastValidChannelId = null
     rightActionsHooked = false
     chooserModalOpen = false
     previewModalOpen = false
