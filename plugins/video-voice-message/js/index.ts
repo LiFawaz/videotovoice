@@ -1,4 +1,3 @@
-```typescript
 import { callNativeMethod } from '@valenced/modules/native'
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -1559,4 +1558,3 @@ export default plugin({
   },
   SettingsComponent,
 })
-```
