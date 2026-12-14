@@ -423,7 +423,7 @@ function VoiceVmOverlay() {
       const chId = isSnowflake(explicitId) ? explicitId : getActiveChannelId()
       if (isSnowflake(chId)) lastValidChannelId = chId
       if (!isSnowflake(chId)) {
-        showToast('NOCHANNEL', 'Open a chat channel first')
+        showToast('NOCHANNEL', `No channel (stores=${selectedChannelStores.length}, store=${readStoreChannelId()}, flux=${lastFluxChannelId}, valid=${lastValidChannelId})`)
         return
       }
       const permErr = checkVoiceMessagePermission(chId)
