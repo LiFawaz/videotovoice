@@ -18,7 +18,8 @@ interface PreviewData {
 }
 
 let RestAPI: any = null
-let SelectedChannelStore: any = null
+let selectedChannelStores: any[] = []
+let RTCConnectionStore: any = null
 let ChannelStore: any = null
 let PermissionStore: any = null
 let DiscordPermissions: any = null
@@ -33,12 +34,25 @@ let rightActionsHooked = false
 let chooserModalOpen = false
 let previewModalOpen = false
 let errorModalOpen = false
-let isBusy = false
-let openChooserFn: ((channelId?: string) => void) | null = null
-let lastFluxChannelId = ''
-let renderedChannelId = ''
-const patches: Array<() => void> = []
-let showErrorModalFn: ((msg: string) => void) | null = null
+let isSending = false
+let lastObservedStoreChannelId: string | null = null
+let lastSelectAt = 0
+let lastFluxChannelId: string | null = null
+let lastFluxAt = 0
+let lastValidChannelId: string | null = null
+const subscribedDispatchers = new Set<any>()
+type ModalHostApi = {
+  openChooser: (cid: string | null) => void;
+  openError: (msg: string) => void;
+  openPreview: (fileInfo: any) => void;
+};
+const mountedModalHosts: ModalHostApi[] = [];
+
+function getActiveModalHost(): ModalHostApi | null {
+  return mountedModalHosts.length > 0 ? mountedModalHosts[mountedModalHosts.length - 1] : null;
+}
+
+const patches: Array<() => void> = [];
 
 function showToast(keySuffix: string, text: string) {
   setTimeout(() => {
@@ -55,15 +69,72 @@ function getSettings(storage: any) {
   return Object.assign({}, DefaultSettings, storage?.cache || {})
 }
 
-function getActiveChannelId(): string {
-  const store = SelectedChannelStore || valenced.discord?.stores?.SelectedChannelStore
-  const candidates = [
-    store?.getChannelId?.(),
-    lastFluxChannelId,
-    store?.getVoiceChannelId?.(),
-    store?.getLastSelectedChannelId?.(),
-  ]
-  return candidates.map(value => String(value || '').trim()).find(value => /^\d{17,21}$/.test(value)) || ''
+function isSnowflake(v: unknown): v is string {
+  return typeof v === 'string' && /^\d{17,21}$/.test(v)
+}
+
+function readStoreChannelId(): string | null {
+  for (const s of selectedChannelStores) {
+    try {
+      const candidates = [
+        s?.getChannelId?.(),
+        s?.getCurrentlySelectedChannelId?.(),
+        s?.getLastSelectedChannelId?.(),
+        s?.getVoiceChannelId?.(),
+      ]
+      for (const c of candidates) {
+        if (isSnowflake(c)) return c
+      }
+    } catch {}
+  }
+  return null
+}
+
+function getActiveChannelId(): string | null {
+  const storeCid = readStoreChannelId()
+  if (isSnowflake(storeCid) && storeCid !== lastObservedStoreChannelId) {
+    lastObservedStoreChannelId = storeCid
+    lastSelectAt = Date.now()
+    lastValidChannelId = storeCid
+  }
+  if (isSnowflake(lastFluxChannelId) && lastFluxAt > lastSelectAt) {
+    return lastFluxChannelId
+  }
+  if (isSnowflake(storeCid)) return storeCid
+  if (isSnowflake(lastFluxChannelId)) return lastFluxChannelId
+  if (isSnowflake(lastObservedStoreChannelId)) return lastObservedStoreChannelId
+  return isSnowflake(lastValidChannelId) ? lastValidChannelId : null
+}
+
+function getNoChannelMessage(): string {
+  return 'Open a chat channel first'
+}
+
+function openChooser(channelId: string | null) {
+  const host = getActiveModalHost();
+  if (!host) {
+    showToast('NOTREADY', 'Video voice menu is still loading. Try again.');
+    return;
+  }
+  host.openChooser(channelId);
+}
+
+function openErrorModal(msg: string) {
+  const host = getActiveModalHost();
+  if (!host) {
+    showToast('NOTREADY', 'Video voice menu is still loading. Try again.');
+    return;
+  }
+  host.openError(msg);
+}
+
+function openPreviewModal(fileInfo: any) {
+  const host = getActiveModalHost();
+  if (!host) {
+    showToast('NOTREADY', 'Video voice menu is still loading. Try again.');
+    return;
+  }
+  host.openPreview(fileInfo);
 }
 
 function checkVoiceMessagePermission(channelId: string): string | null {
@@ -378,36 +449,47 @@ function VoiceVmOverlay() {
   }
 
   React.useEffect(() => {
-    showErrorModalFn = (msg: string) => {
-      if (chooserModalOpen || previewModalOpen || errorModalOpen) return
-      setErrorOpen(String(msg || ''))
-    }
-    openChooserFn = (explicitChannelId?: string | null) => {
-      if (chooserModalOpen || previewModalOpen || errorModalOpen) return
-      const chId = /^\d{17,21}$/.test(String(explicitChannelId || ''))
-        ? String(explicitChannelId)
-        : getActiveChannelId()
-      const permErr = checkVoiceMessagePermission(chId)
-      if (permErr) {
-        showErrorModalFn?.(permErr)
-        return
-      }
-      if (isBusy) {
-        showToast('BUSY', 'Already converting...')
-        return
-      }
-      setTargetChannelId(chId)
-      setChooserOpen(true)
-    }
+    const host: ModalHostApi = {
+      openChooser: (cid: string | null) => {
+        if (isSending || chooserModalOpen || previewModalOpen || errorModalOpen) return;
+        const activeChannelId = getActiveChannelId();
+        const chId = isSnowflake(activeChannelId)
+          ? activeChannelId
+          : (isSnowflake(cid) ? cid : '');
+        if (isSnowflake(chId)) lastValidChannelId = chId;
+        if (!isSnowflake(chId)) {
+          showToast('NOCHANNEL', getNoChannelMessage());
+          return;
+        }
+        const permErr = checkVoiceMessagePermission(chId);
+        if (permErr) {
+          host.openError(permErr);
+          return;
+        }
+        if (isSending) {
+          showToast('BUSY', 'Already converting...');
+          return;
+        }
+        setTargetChannelId(chId);
+        setChooserOpen(true);
+      },
+      openError: (msg: string) => {
+        if (chooserModalOpen || previewModalOpen || errorModalOpen) return;
+        setErrorOpen(String(msg || ''));
+      },
+      openPreview: (fileInfo: any) => {
+        setPreviewOpen(fileInfo);
+      },
+    };
+    const existingIdx = mountedModalHosts.indexOf(host);
+    if (existingIdx >= 0) mountedModalHosts.splice(existingIdx, 1);
+    mountedModalHosts.push(host);
     return () => {
-      openChooserFn = null
-      showErrorModalFn = null
-      chooserModalOpen = false
-      previewModalOpen = false
-      errorModalOpen = false
-      clearPoll()
-    }
-  }, [])
+      const idx = mountedModalHosts.indexOf(host);
+      if (idx >= 0) mountedModalHosts.splice(idx, 1);
+      clearPoll();
+    };
+  }, []);
 
   React.useEffect(() => {
     clearPoll()
@@ -448,8 +530,8 @@ function VoiceVmOverlay() {
   }
 
   const handlePickedPath = async (rawPath: string, displayName: string, chId: string) => {
-    if (!rawPath || isBusy) return
-    isBusy = true
+    if (!rawPath || isSending) return
+    isSending = true
     try {
       showToast('CONV', 'Converting to real OGG voice message...')
       const rawRes = await callNativeMethod('com.lifawaz.videovoicemessage.convertToOgg', [rawPath])
@@ -465,29 +547,40 @@ function VoiceVmOverlay() {
       }
 
       if (getSettings(activeStorage).confirmSend === false) {
-        if (!chId) throw new Error('Open a chat channel first')
-        await uploadAndSendVoiceMessage(nextPreview, chId)
+        const freshChannelId = getActiveChannelId()
+        const sendChannelId = isSnowflake(freshChannelId) ? freshChannelId : chId
+        if (!isSnowflake(sendChannelId)) {
+          showToast('NOCHANNEL', getNoChannelMessage())
+          return
+        }
+        nextPreview.channelId = sendChannelId
+        await uploadAndSendVoiceMessage(nextPreview, sendChannelId)
         showToast('SENT', 'Voice message sent!')
       } else {
         pausedPosMsRef.current = 0
         wasPlayingRef.current = false
         setCurrentPosMs(0)
         setIsPlaying(false)
-        setPreviewOpen(nextPreview)
+        openPreviewModal(nextPreview)
       }
     } catch (err: any) {
       if (isPermissionError(err)) {
-        showErrorModalFn?.("You don't have permission to send voice messages in this channel.")
+        openErrorModal("You don't have permission to send voice messages in this channel.")
       } else {
         showToast('ERR', String(err?.message || 'Conversion failed'))
       }
     } finally {
-      isBusy = false
+      isSending = false;
     }
   }
 
   const pickVideo = async () => {
-    const chId = targetChannelId || getActiveChannelId()
+    const chId = getActiveChannelId()
+    if (!isSnowflake(chId)) {
+      showToast('NOCHANNEL', getNoChannelMessage())
+      setChooserOpen(false)
+      return
+    }
     setChooserOpen(false)
     const picker = getVideoPicker()
     if (!picker?.openPicker) {
@@ -507,7 +600,12 @@ function VoiceVmOverlay() {
   }
 
   const pickAudio = async () => {
-    const chId = targetChannelId || getActiveChannelId()
+    const chId = getActiveChannelId()
+    if (!isSnowflake(chId)) {
+      showToast('NOCHANNEL', getNoChannelMessage())
+      setChooserOpen(false)
+      return
+    }
     setChooserOpen(false)
     const docPicker = getDocPicker()
     if (!docPicker) {
@@ -566,15 +664,20 @@ function VoiceVmOverlay() {
   }
 
   const handleSend = async () => {
-    if (!previewData || isBusy) return
+    if (!previewData || isSending) return
     const snap = previewData
-    const chId = snap.channelId
-    isBusy = true
+    isSending = true
     try {
-      if (!chId) throw new Error('Open a chat channel first')
+      const freshChannelId = getActiveChannelId()
+      const chId = isSnowflake(freshChannelId) ? freshChannelId : snap.channelId
+      if (!isSnowflake(chId)) {
+        showToast('NOCHANNEL', getNoChannelMessage())
+        return
+      }
+      snap.channelId = chId
       const permErr = checkVoiceMessagePermission(chId)
       if (permErr) {
-        showErrorModalFn?.(permErr)
+        openErrorModal(permErr)
         return
       }
       await resetAll()
@@ -582,12 +685,12 @@ function VoiceVmOverlay() {
       showToast('SENT', 'Voice message sent!')
     } catch (err: any) {
       if (isPermissionError(err)) {
-        showErrorModalFn?.("You don't have permission to send voice messages in this channel.")
+        openErrorModal("You don't have permission to send voice messages in this channel.")
       } else {
         showToast('ERR', String(err?.message || 'Failed to send voice message'))
       }
     } finally {
-      isBusy = false
+      isSending = false;
     }
   }
 
@@ -873,58 +976,13 @@ function VoiceVmOverlay() {
   )
 }
 
-function extractChannelIdFromTreeOrFiber(node: any): string {
-  const walkDown = (current: any, depth = 0): string => {
-    if (!current || typeof current !== 'object' || depth > 20) return ''
-    const p = current.props
-    const cid = p?.channelId ?? p?.channel?.id
-    if (cid != null && /^\d{17,21}$/.test(String(cid))) return String(cid)
-    if (Array.isArray(p?.children)) {
-      for (const child of p.children) {
-        const found = walkDown(child, depth + 1)
-        if (found) return found
-      }
-    } else if (p?.children) {
-      return walkDown(p.children, depth + 1)
-    }
-    return ''
-  }
-
-  const downward = walkDown(node)
-  if (downward) return downward
-
-  let fiber = node?._owner
-  let steps = 0
-  while (fiber && steps < 40) {
-    const candidates = [fiber.pendingProps, fiber.memoizedProps, fiber.stateNode?.props]
-    for (const p of candidates) {
-      if (!p || typeof p !== 'object') continue
-      const cid = p.channelId ?? p.channel?.id ?? p.threadId ?? p.chatChannelId
-      if (typeof cid === 'string' && /^\d{17,21}$/.test(cid)) return cid
-    }
-    fiber = fiber.return
-    steps++
-  }
-  return ''
-}
-
-function hasVideoButtonKey(node: any, depth = 0): boolean {
-  if (!node || typeof node !== 'object' || depth > 12) return false
-  if (node.key === 'lifawaz-videovm-btn') return true
-  const children = node.props?.children
-  if (Array.isArray(children)) return children.some(child => hasVideoButtonKey(child, depth + 1))
-  return children ? hasVideoButtonKey(children, depth + 1) : false
-}
-
 function hasOpenVideoModal(): boolean {
   return chooserModalOpen || previewModalOpen || errorModalOpen
 }
 
 function wrapWithChatButton(tree: any, React: any, RN: any, storage: any) {
-  if (tree?.key === 'lifawaz-videovm-wrap' || hasVideoButtonKey(tree)) return tree
+  if (tree?.key === 'lifawaz-videovm-wrap') return tree
   try {
-    const detectedChannelId = extractChannelIdFromTreeOrFiber(tree)
-    if (detectedChannelId) renderedChannelId = detectedChannelId
     if (!getSettings(storage).showChatButton) return tree
     const Pressable = RN.Pressable || RN.TouchableOpacity
     const { View, Text } = RN
@@ -945,9 +1003,8 @@ function wrapWithChatButton(tree: any, React: any, RN: any, storage: any) {
         hitSlop: { top: 8, bottom: 8, left: 6, right: 6 },
         accessibilityLabel: 'Send Video Voice Message',
         onPress: () => {
-          if (hasOpenVideoModal()) return
-          if (openChooserFn) openChooserFn(detectedChannelId || undefined)
-          else showToast('WAIT', 'Open a chat channel first')
+          if (isSending || chooserModalOpen || previewModalOpen || errorModalOpen) return
+          openChooser(getActiveChannelId())
         },
         style: {
           width: 34,
@@ -992,8 +1049,17 @@ function registerBuiltInCommands(cmds: any[], jsonStorage: any) {
         showToast('CMDOFF', '/videovoicemessage is disabled in settings')
         return
       }
-      if (openChooserFn) openChooserFn(ctx?.channel?.id || '')
-      else showToast('WAIT', 'Open a chat channel first')
+      const freshChannelId = getActiveChannelId()
+      if (!isSnowflake(freshChannelId)) {
+        showToast('NOCHANNEL', getNoChannelMessage())
+        return
+      }
+      const host = getActiveModalHost();
+      if (!host) {
+        showToast('NOTREADY', 'Video voice menu is still loading. Try again.');
+        return;
+      }
+      host.openChooser(freshChannelId)
     },
   }
   const idx = cmds.findIndex(c => c?.id === cmd.id)
@@ -1059,7 +1125,7 @@ export default plugin({
     activeStorage = jsonStorage
     const { getModules, filters } = valenced.modules.finders
     const { withProps, createFilterGenerator } = filters
-    const { before, after } = valenced.patcher
+    const { after } = valenced.patcher
     const React = valenced.react.React
     const RN = valenced.react.ReactNative
 
@@ -1068,13 +1134,15 @@ export default plugin({
       if (lookupIcon) VideoIconComp = lookupIcon('VideoIcon') || lookupIcon('FilmIcon') || lookupIcon('MicrophoneIcon')
     } catch {}
 
-    cleanup(getModules(withProps('getVoiceChannelId', 'getChannelId'), (m: any) => {
-      if (typeof m?.getChannelId !== 'function') return
-      if (typeof m?.getLastSelectedChannelId === 'function' || !SelectedChannelStore) {
-        SelectedChannelStore = m
+    const addStore = (m: any) => {
+      if (m && typeof m.getChannelId === 'function' && !selectedChannelStores.includes(m)) {
+        selectedChannelStores.push(m)
       }
-    }))
+    }
+    cleanup(getModules(withProps('getVoiceChannelId', 'getChannelId'), addStore))
+    cleanup(getModules(withProps('getChannelId', 'getLastSelectedChannelId'), addStore))
     cleanup(getModules(withProps('getChannel', 'hasChannel'), (m: any) => { ChannelStore = m }, { max: 1 }))
+    cleanup(getModules(withProps('getChannelId', 'getRTCConnectionId'), (m: any) => { RTCConnectionStore = m }, { max: 1 }))
     cleanup(getModules(withProps('can', 'computePermissions'), (m: any) => { PermissionStore = m }, { max: 1 }))
     cleanup(getModules(withProps('SEND_VOICE_MESSAGES', 'SEND_MESSAGES'), (m: any) => { DiscordPermissions = m }, { max: 1 }))
     cleanup(getModules(withProps('get', 'post', 'patch', 'del'), (m: any) => { RestAPI = m }, { max: 1 }))
@@ -1082,31 +1150,43 @@ export default plugin({
       PendingReplyStore = store
     }, { max: 1 }))
 
-    cleanup(getModules(withProps('dispatch', 'subscribe'), (m: any) => {
-      if (typeof m?.subscribe !== 'function' || typeof m?.dispatch !== 'function') return
-      if (typeof m?.register === 'function' || !FluxDispatcher) {
-        FluxDispatcher = m
-        const onCh = (action: any) => {
-          const channelId = String(action?.channelId || '')
-          if (/^\d{17,21}$/.test(channelId)) lastFluxChannelId = channelId
+    cleanup(getModules(withProps('dispatch', 'subscribe'), (disp: any) => {
+      if (!disp || typeof disp.subscribe !== 'function' || subscribedDispatchers.has(disp)) return
+      subscribedDispatchers.add(disp)
+      if (!FluxDispatcher) FluxDispatcher = disp
+      const onSelect = (action: any) => {
+        const cid = action?.channelId
+        if (isSnowflake(cid)) {
+          lastObservedStoreChannelId = cid
+          lastSelectAt = Date.now()
+          lastValidChannelId = cid
         }
-        const onChannelSelect = (action: any) => {
-          renderedChannelId = ''
-          onCh(action)
-        }
-        try {
-          FluxDispatcher.subscribe('CHANNEL_SELECT', onChannelSelect)
-          FluxDispatcher.subscribe('VOICE_CHANNEL_SELECT', onCh)
-          FluxDispatcher.subscribe('LOAD_MESSAGES_SUCCESS', onCh)
-          FluxDispatcher.subscribe('ACK_MESSAGES', onCh)
-          cleanup(() => {
-            try { FluxDispatcher?.unsubscribe('CHANNEL_SELECT', onChannelSelect) } catch {}
-            try { FluxDispatcher?.unsubscribe('VOICE_CHANNEL_SELECT', onCh) } catch {}
-            try { FluxDispatcher?.unsubscribe('LOAD_MESSAGES_SUCCESS', onCh) } catch {}
-            try { FluxDispatcher?.unsubscribe('ACK_MESSAGES', onCh) } catch {}
-          })
-        } catch {}
       }
+      const onFluxChat = (action: any) => {
+        if (action?.type === 'LOAD_MESSAGES_SUCCESS' && (action?.isBefore || action?.isAfter)) return
+        const cid = action?.channelId
+        if (isSnowflake(cid)) {
+          lastFluxChannelId = cid
+          lastFluxAt = Date.now()
+          lastValidChannelId = cid
+        }
+      }
+      disp.subscribe('CHANNEL_SELECT', onSelect)
+      disp.subscribe('LOAD_MESSAGES_SUCCESS', onFluxChat)
+      disp.subscribe('LOAD_MESSAGES', onFluxChat)
+      disp.subscribe('VOICE_CHANNEL_SELECT', onFluxChat)
+      disp.subscribe('CHANNEL_PRELOAD', onFluxChat)
+      disp.subscribe('ACK_MESSAGES', onFluxChat)
+      cleanup(() => {
+        try {
+          disp.unsubscribe?.('CHANNEL_SELECT', onSelect)
+          disp.unsubscribe?.('LOAD_MESSAGES_SUCCESS', onFluxChat)
+          disp.unsubscribe?.('LOAD_MESSAGES', onFluxChat)
+          disp.unsubscribe?.('VOICE_CHANNEL_SELECT', onFluxChat)
+          disp.unsubscribe?.('CHANNEL_PRELOAD', onFluxChat)
+          disp.unsubscribe?.('ACK_MESSAGES', onFluxChat)
+        } catch {}
+      })
     }))
 
     FileModule = valenced.discord?.native?.FileModule || RN?.NativeModules?.DCDFileManager || RN?.NativeModules?.FileModule || null
@@ -1147,18 +1227,27 @@ export default plugin({
   },
   stop() {
     activeStorage = null
+    isSending = false
+    selectedChannelStores = []
+    mountedModalHosts.length = 0;
+    subscribedDispatchers.clear()
+    FluxDispatcher = null
+    lastObservedStoreChannelId = null
+    lastSelectAt = 0
+    lastFluxChannelId = null
+    lastFluxAt = 0
+    lastValidChannelId = null
     rightActionsHooked = false
     chooserModalOpen = false
     previewModalOpen = false
     errorModalOpen = false
-    renderedChannelId = ''
     for (const unpatch of patches.splice(0)) {
       try { unpatch() } catch {}
     }
-    showErrorModalFn = null
+
     VideoIconComp = null
-    openChooserFn = null
-    try { callNativeMethod('com.lifawaz.videovoicemessage.stopPreview', []) } catch {}
+
+    try { void callNativeMethod('com.lifawaz.videovoicemessage.stopPreview', []).catch(() => {}) } catch {}
     if (Array.isArray(builtInCommandsRef)) {
       for (const id of registeredCommandIds) {
         const idx = builtInCommandsRef.findIndex(c => c?.id === id)

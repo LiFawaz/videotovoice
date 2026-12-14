@@ -1,24 +1,24 @@
 {
-    "format": 1,
-    "id": "com.lifawaz.videovoicemessage",
-    "name": "Send videos as voice messages",
-    "description": "Convert any video or audio file into a Discord voice message with a pre-send preview.",
-    "author": "Li Fawaz",
-    "icon": "MicrophoneIcon",
-    "version": "2.2.24",
-    "dependencies": {
-        "valenced.api": {
-            "version": ">=1 <2"
-        },
-        "discord": {
-            "version": "*"
-        }
+  "format": 1,
+  "id": "com.lifawaz.videovoicemessage",
+  "name": "Send videos as voice messages",
+  "description": "Convert any video or audio file into a Discord voice message with a pre-send preview.",
+  "author": "Li Fawaz",
+  "icon": "MicrophoneIcon",
+  "version": "2.2.35",
+  "dependencies": {
+    "valenced.api": {
+      "version": ">=1 <2"
     },
-    "dist": {
-        "script": "index.js",
-        "android": {
-            "path": "plugin.jar",
-            "class": "com.lifawaz.videovoicemessage.VideoVoicePlugin"
-        }
+    "discord": {
+      "version": "*"
     }
+  },
+  "dist": {
+    "script": "index.js",
+    "android": {
+      "path": "plugin.jar",
+      "class": "com.lifawaz.videovoicemessage.VideoVoicePlugin"
+    }
+  }
 }

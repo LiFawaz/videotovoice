@@ -7,11 +7,12 @@ import java.nio.file.Files
 import java.util.concurrent.Callable
 import javax.inject.Inject
 import org.gradle.process.ExecOperations
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.dsl.KotlinAndroidProjectExtension
 
 plugins {
     alias(libs.plugins.android.library) apply false
-    id("org.jetbrains.kotlin.android") version "2.4.10" apply false
+    id("org.jetbrains.kotlin.android") version "2.4.21" apply false
 }
 
 val compileSdkVer = libs.versions.compileSdk.get()
@@ -167,8 +168,8 @@ configure(subprojects.filter { project -> pluginRoots.any { project.path.startsW
         compileSdk = compileSdkVer.toInt()
         defaultConfig { minSdk = minSdkVer.toInt() }
         compileOptions {
-            sourceCompatibility = JavaVersion.toVersion(javaVer)
-            targetCompatibility = JavaVersion.toVersion(javaVer)
+            sourceCompatibility = JavaVersion.toVersion(minOf(javaVer.toInt(), 24))
+            targetCompatibility = JavaVersion.toVersion(minOf(javaVer.toInt(), 24))
         }
         sourceSets {
             named("main") { kotlin.directories += "src/main/kotlin" }
@@ -177,6 +178,9 @@ configure(subprojects.filter { project -> pluginRoots.any { project.path.startsW
 
     extensions.configure<KotlinAndroidProjectExtension> {
         jvmToolchain(javaVer.toInt())
+        compilerOptions {
+            jvmTarget.set(JvmTarget.JVM_24)
+        }
     }
 
     // AGP's lint tasks require the module's build.gradle as an input, which these script-less modules don't have.
