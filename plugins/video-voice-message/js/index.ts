@@ -41,9 +41,18 @@ let lastFluxChannelId: string | null = null
 let lastFluxAt = 0
 let lastValidChannelId: string | null = null
 const subscribedDispatchers = new Set<any>()
-let openChooserFn: ((channelId?: string) => void) | null = null
-const patches: Array<() => void> = []
-let showErrorModalFn: ((msg: string) => void) | null = null
+type ModalHostApi = {
+  openChooser: (cid: string | null) => void;
+  openError: (msg: string) => void;
+  openPreview: (fileInfo: any) => void;
+};
+const mountedModalHosts: ModalHostApi[] = [];
+
+function getActiveModalHost(): ModalHostApi | null {
+  return mountedModalHosts.length > 0 ? mountedModalHosts[mountedModalHosts.length - 1] : null;
+}
+
+const patches: Array<() => void> = [];
 
 function showToast(keySuffix: string, text: string) {
   setTimeout(() => {
@@ -102,8 +111,30 @@ function getNoChannelMessage(): string {
 }
 
 function openChooser(channelId: string | null) {
-  if (openChooserFn) openChooserFn(channelId || undefined)
-  else showToast('NOTREADY', 'Video voice menu is still loading. Try again.')
+  const host = getActiveModalHost();
+  if (!host) {
+    showToast('NOTREADY', 'Video voice menu is still loading. Try again.');
+    return;
+  }
+  host.openChooser(channelId);
+}
+
+function openErrorModal(msg: string) {
+  const host = getActiveModalHost();
+  if (!host) {
+    showToast('NOTREADY', 'Video voice menu is still loading. Try again.');
+    return;
+  }
+  host.openError(msg);
+}
+
+function openPreviewModal(fileInfo: any) {
+  const host = getActiveModalHost();
+  if (!host) {
+    showToast('NOTREADY', 'Video voice menu is still loading. Try again.');
+    return;
+  }
+  host.openPreview(fileInfo);
 }
 
 function checkVoiceMessagePermission(channelId: string): string | null {
@@ -418,42 +449,47 @@ function VoiceVmOverlay() {
   }
 
   React.useEffect(() => {
-    showErrorModalFn = (msg: string) => {
-      if (chooserModalOpen || previewModalOpen || errorModalOpen) return
-      setErrorOpen(String(msg || ''))
-    }
-    openChooserFn = (requestedChannelId?: string) => {
-      if (isSending || chooserModalOpen || previewModalOpen || errorModalOpen) return
-      const activeChannelId = getActiveChannelId()
-      const chId = isSnowflake(activeChannelId)
-        ? activeChannelId
-        : (isSnowflake(requestedChannelId) ? requestedChannelId : '')
-      if (isSnowflake(chId)) lastValidChannelId = chId
-      if (!isSnowflake(chId)) {
-        showToast('NOCHANNEL', getNoChannelMessage())
-        return
-      }
-      const permErr = checkVoiceMessagePermission(chId)
-      if (permErr) {
-        showErrorModalFn?.(permErr)
-        return
-      }
-      if (isSending) {
-        showToast('BUSY', 'Already converting...')
-        return
-      }
-      setTargetChannelId(chId)
-      setChooserOpen(true)
-    }
+    const host: ModalHostApi = {
+      openChooser: (cid: string | null) => {
+        if (isSending || chooserModalOpen || previewModalOpen || errorModalOpen) return;
+        const activeChannelId = getActiveChannelId();
+        const chId = isSnowflake(activeChannelId)
+          ? activeChannelId
+          : (isSnowflake(cid) ? cid : '');
+        if (isSnowflake(chId)) lastValidChannelId = chId;
+        if (!isSnowflake(chId)) {
+          showToast('NOCHANNEL', getNoChannelMessage());
+          return;
+        }
+        const permErr = checkVoiceMessagePermission(chId);
+        if (permErr) {
+          host.openError(permErr);
+          return;
+        }
+        if (isSending) {
+          showToast('BUSY', 'Already converting...');
+          return;
+        }
+        setTargetChannelId(chId);
+        setChooserOpen(true);
+      },
+      openError: (msg: string) => {
+        if (chooserModalOpen || previewModalOpen || errorModalOpen) return;
+        setErrorOpen(String(msg || ''));
+      },
+      openPreview: (fileInfo: any) => {
+        setPreviewOpen(fileInfo);
+      },
+    };
+    const existingIdx = mountedModalHosts.indexOf(host);
+    if (existingIdx >= 0) mountedModalHosts.splice(existingIdx, 1);
+    mountedModalHosts.push(host);
     return () => {
-      openChooserFn = null
-      showErrorModalFn = null
-      chooserModalOpen = false
-      previewModalOpen = false
-      errorModalOpen = false
-      clearPoll()
-    }
-  }, [])
+      const idx = mountedModalHosts.indexOf(host);
+      if (idx >= 0) mountedModalHosts.splice(idx, 1);
+      clearPoll();
+    };
+  }, []);
 
   React.useEffect(() => {
     clearPoll()
@@ -525,11 +561,11 @@ function VoiceVmOverlay() {
         wasPlayingRef.current = false
         setCurrentPosMs(0)
         setIsPlaying(false)
-        setPreviewOpen(nextPreview)
+        openPreviewModal(nextPreview)
       }
     } catch (err: any) {
       if (isPermissionError(err)) {
-        showErrorModalFn?.("You don't have permission to send voice messages in this channel.")
+        openErrorModal("You don't have permission to send voice messages in this channel.")
       } else {
         showToast('ERR', String(err?.message || 'Conversion failed'))
       }
@@ -641,7 +677,7 @@ function VoiceVmOverlay() {
       snap.channelId = chId
       const permErr = checkVoiceMessagePermission(chId)
       if (permErr) {
-        showErrorModalFn?.(permErr)
+        openErrorModal(permErr)
         return
       }
       await resetAll()
@@ -649,7 +685,7 @@ function VoiceVmOverlay() {
       showToast('SENT', 'Voice message sent!')
     } catch (err: any) {
       if (isPermissionError(err)) {
-        showErrorModalFn?.("You don't have permission to send voice messages in this channel.")
+        openErrorModal("You don't have permission to send voice messages in this channel.")
       } else {
         showToast('ERR', String(err?.message || 'Failed to send voice message'))
       }
@@ -1018,8 +1054,12 @@ function registerBuiltInCommands(cmds: any[], jsonStorage: any) {
         showToast('NOCHANNEL', getNoChannelMessage())
         return
       }
-      if (openChooserFn) openChooserFn(freshChannelId)
-      else showToast('NOTREADY', 'Video voice menu is still loading. Try again.')
+      const host = getActiveModalHost();
+      if (!host) {
+        showToast('NOTREADY', 'Video voice menu is still loading. Try again.');
+        return;
+      }
+      host.openChooser(freshChannelId)
     },
   }
   const idx = cmds.findIndex(c => c?.id === cmd.id)
@@ -1189,6 +1229,7 @@ export default plugin({
     activeStorage = null
     isSending = false
     selectedChannelStores = []
+    mountedModalHosts.length = 0;
     subscribedDispatchers.clear()
     FluxDispatcher = null
     lastObservedStoreChannelId = null
@@ -1203,9 +1244,9 @@ export default plugin({
     for (const unpatch of patches.splice(0)) {
       try { unpatch() } catch {}
     }
-    showErrorModalFn = null
+
     VideoIconComp = null
-    openChooserFn = null
+
     try { void callNativeMethod('com.lifawaz.videovoicemessage.stopPreview', []).catch(() => {}) } catch {}
     if (Array.isArray(builtInCommandsRef)) {
       for (const id of registeredCommandIds) {
