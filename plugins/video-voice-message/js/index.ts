@@ -37,6 +37,10 @@ let errorModalOpen = false
 let isBusy = false
 let openChooserFn: ((channelId?: string) => void) | null = null
 let lastFluxChannelId = ''
+let lastMemoChatChannelId: string | null = null
+let lastMemoChatSource: string = 'none'
+let lastFluxActionType: string = 'none'
+let navRef: any = null
 let renderedChannelId = ''
 const patches: Array<() => void> = []
 let showErrorModalFn: ((msg: string) => void) | null = null
@@ -953,15 +957,22 @@ function wrapWithChatButton(tree: any, React: any, RN: any, storage: any) {
             const voiceChannelId = SelectedChannelStore?.getVoiceChannelId?.()
             const channelName = ChannelStore?.getChannel?.(channelId)?.name || 'dm'
             const voiceChannelName = ChannelStore?.getChannel?.(voiceChannelId)?.name || 'none'
+            const route = navRef?.getCurrentRoute?.()
+            const navInfo = route ? `${route.name}:${route.params?.channelId || route.params?.id || 'none'}` : 'none'
+            const itemObj = tree?.props?.children?.[0]?.props?.item
+            const itemKeys = itemObj && typeof itemObj === 'object' ? Object.keys(itemObj).slice(0, 8).join(',') : 'none'
             const children = Array.isArray(tree?.props?.children)
               ? tree.props.children.slice(0, 2)
               : tree?.props?.children ? [tree.props.children] : []
             const childKeys = children.map((c: any) => Object.keys(c?.props || {}).join(',')).join(' | ')
             const info = [
-              `getChannelId: ${channelId} (${channelName})`,
+              `memoChat: ${lastMemoChatChannelId} (${lastMemoChatSource})`,
+              `navRoute: ${navInfo}`,
+              `itemKeys: ${itemKeys}`,
+              `getChannelId: ${SelectedChannelStore?.getChannelId?.()}`,
               `getVoiceChannelId: ${voiceChannelId} (${voiceChannelName})`,
               `rtcChannelId: ${RTCConnectionStore?.getChannelId?.()}`,
-              `lastFlux: ${lastFluxChannelId}`,
+              `lastFlux: ${lastFluxChannelId} (${lastFluxActionType})`,
               `treeKeys: ${Object.keys(tree?.props || {}).join(',')}`,
               `childKeys: ${childKeys}`,
             ].join('\\n')
@@ -1103,6 +1114,7 @@ export default plugin({
     }))
     cleanup(getModules(withProps('getChannel', 'hasChannel'), (m: any) => { ChannelStore = m }, { max: 1 }))
     cleanup(getModules(withProps('getChannelId', 'getRTCConnectionId'), (m: any) => { RTCConnectionStore = m }, { max: 1 }))
+    cleanup(getModules(withProps('getCurrentRoute'), (m: any) => { navRef = m }, { max: 1 }))
     cleanup(getModules(withProps('can', 'computePermissions'), (m: any) => { PermissionStore = m }, { max: 1 }))
     cleanup(getModules(withProps('SEND_VOICE_MESSAGES', 'SEND_MESSAGES'), (m: any) => { DiscordPermissions = m }, { max: 1 }))
     cleanup(getModules(withProps('get', 'post', 'patch', 'del'), (m: any) => { RestAPI = m }, { max: 1 }))
@@ -1116,7 +1128,10 @@ export default plugin({
         FluxDispatcher = m
         const onCh = (action: any) => {
           const channelId = String(action?.channelId || '')
-          if (/^\d{17,21}$/.test(channelId)) lastFluxChannelId = channelId
+          if (/^\d{17,21}$/.test(channelId)) {
+            lastFluxChannelId = channelId
+            lastFluxActionType = String(action?.type || 'none')
+          }
         }
         const onChannelSelect = (action: any) => {
           renderedChannelId = ''
@@ -1152,6 +1167,21 @@ export default plugin({
           return wrapWithChatButton(tree, React, RN, jsonStorage)
         }))
       }, { max: 1 }))
+      for (const name of ['ChatInput', 'ChatInputConnected', 'Chat', 'ChannelChat', 'VoiceChannelChat', 'MessagesConnected']) {
+        cleanup(getModules(withMemo(name), (mod: any) => {
+          if (typeof mod?.type !== 'function') return
+          try {
+            cleanup(before(mod, 'type', (...fnArgs: any[]) => {
+              const props = Array.isArray(fnArgs[0]) ? fnArgs[0][0] : fnArgs[0]
+              const cid = props?.channelId ?? props?.channel?.id ?? props?.route?.params?.channelId
+              if (typeof cid === 'string' && /^\d{17,21}$/.test(cid)) {
+                lastMemoChatChannelId = cid
+                lastMemoChatSource = name
+              }
+            }))
+          } catch {}
+        }))
+      }
       cleanup(getModules(withMemo('ChatInputSendButton'), (mod: any) => {
         if (!mod?.type) return
         cleanup(after(mod, 'type', (tree: any) => {
