@@ -1,5 +1,7 @@
 import { callNativeMethod } from '@valenced/modules/native'
 
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
 declare const plugin: any
 declare const valenced: any
 
@@ -14,6 +16,7 @@ interface PreviewData {
   name: string
   durationSecs: number
   waveform: string
+  fileSize: number
   channelId: string
 }
 
@@ -242,23 +245,46 @@ async function readBytes(path: string): Promise<Uint8Array> {
 
 async function uploadAndSendVoiceMessage(preview: PreviewData, channelId: string) {
   if (!RestAPI?.post) throw new Error('Discord RestAPI not ready')
-  const bytes = await readBytes(preview.path)
-  if (!bytes.length) throw new Error('Converted OGG file is empty')
+  if (!preview.fileSize || preview.fileSize <= 0) throw new Error('Converted OGG file is empty')
 
   const slotRes = await RestAPI.post({
     url: `/channels/${channelId}/attachments`,
-    body: { files: [{ filename: 'voice-message.ogg', file_size: bytes.length, id: '0' }] },
+    body: { files: [{ filename: 'voice-message.ogg', file_size: preview.fileSize, id: '0' }] },
   })
   const slotBody = slotRes?.body || slotRes
   const slot = slotBody?.attachments?.[0]
   if (!slot?.upload_url || !slot?.upload_filename) throw new Error('Failed to get upload URL')
 
-  const putRes = await fetch(slot.upload_url, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'audio/ogg' },
-    body: bytes as any,
-  })
-  if (!putRes.ok) throw new Error(`Upload failed (${putRes.status})`)
+  let nativeUploadStarted = false
+  try {
+    const startUploadRes = await callNativeMethod('com.lifawaz.videovoicemessage.startUploadOgg', [preview.path, slot.upload_url])
+    const uploadStarted = JSON.parse(String(startUploadRes || '{}'))
+    if (uploadStarted.ok && uploadStarted.jobId) {
+      nativeUploadStarted = true
+      let uploadState: any = { status: 'running' }
+      while (uploadState.status === 'running') {
+        await sleep(150)
+        const pollUploadRes = await callNativeMethod('com.lifawaz.videovoicemessage.pollUploadOgg', [uploadStarted.jobId])
+        uploadState = JSON.parse(String(pollUploadRes || '{}'))
+      }
+      if (uploadState.status !== 'done' || !uploadState.ok) {
+        throw new Error(uploadState.error || 'Native OGG upload failed')
+      }
+    }
+  } catch (err) {
+    if (nativeUploadStarted) throw err
+  }
+
+  if (!nativeUploadStarted) {
+    const bytes = await readBytes(preview.path)
+    if (!bytes.length) throw new Error('Converted OGG file is empty')
+    const putRes = await fetch(slot.upload_url, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'audio/ogg' },
+      body: bytes as any,
+    })
+    if (!putRes.ok) throw new Error(`Upload failed (${putRes.status})`)
+  }
 
   const msgBody: any = {
     content: '',
@@ -536,15 +562,25 @@ function VoiceVmOverlay() {
     isSending = true
     try {
       showToast('CONV', 'Converting to real OGG voice message...')
-      const rawRes = await callNativeMethod('com.lifawaz.videovoicemessage.convertToOgg', [rawPath])
-      const parsed = JSON.parse(String(rawRes || '{}'))
-      if (!parsed.ok || !parsed.path) throw new Error(parsed.error || 'Native OGG conversion failed')
+      const startRes = await callNativeMethod('com.lifawaz.videovoicemessage.startConvertToOgg', [rawPath])
+      const started = JSON.parse(String(startRes || '{}'))
+      if (!started.ok || !started.jobId) throw new Error(started.error || 'Native OGG conversion could not start')
+      const convertDeadline = Date.now() + 5 * 60 * 1000
+      let parsed: any = { status: 'running' }
+      while (parsed.status === 'running') {
+        if (Date.now() >= convertDeadline) throw new Error('Video conversion timed out after 5 minutes')
+        await sleep(150)
+        const pollRes = await callNativeMethod('com.lifawaz.videovoicemessage.pollConvertToOgg', [started.jobId])
+        parsed = JSON.parse(String(pollRes || '{}'))
+      }
+      if (parsed.status !== 'done' || !parsed.ok || !parsed.path) throw new Error(parsed.error || 'Native OGG conversion failed')
 
       const nextPreview: PreviewData = {
         path: parsed.path,
         name: displayName || rawPath.split('/').pop() || 'voice-message.ogg',
         durationSecs: parsed.durationSecs || 5,
         waveform: parsed.waveform || 'AEtWPyUaGA4OEAcA',
+        fileSize: Number(parsed.fileSize) || 0,
         channelId: chId,
       }
 
