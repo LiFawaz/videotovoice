@@ -38,6 +38,7 @@ let isSending = false
 let lastValidChannelId = ''
 let openChooserFn: ((channelId?: string) => void) | null = null
 let lastObservedStoreChannelId = ''
+let lastSelectChannelId = ''
 let lastSelectAt = 0
 let lastFluxChannelId = ''
 let lastFluxAt = 0
@@ -88,19 +89,18 @@ function readStoreChannelId(): string {
 
 function getActiveChannelId(): string {
   const storeCid = readStoreChannelId()
-  const fluxCid = lastFluxChannelId
-  const validCid = lastValidChannelId
 
   if (isSnowflake(storeCid) && storeCid !== lastObservedStoreChannelId) {
     lastObservedStoreChannelId = storeCid
     lastSelectAt = Date.now()
+    lastValidChannelId = storeCid
   }
 
-  // Any valid channel ID from the store, Flux, or cached fallback is sufficient.
-  // Event ordering must never discard a valid ID and produce a false no-channel result.
-  const channelId = [storeCid, fluxCid, validCid, lastObservedStoreChannelId].find(isSnowflake) || ''
-  if (channelId) lastValidChannelId = channelId
-  return channelId
+  if (isSnowflake(lastFluxChannelId) && lastFluxAt > lastSelectAt) {
+    return lastFluxChannelId
+  }
+
+  return [storeCid, lastFluxChannelId, lastObservedStoreChannelId, lastValidChannelId].find(isSnowflake) || ''
 }
 
 function getNoChannelMessage(): string {
@@ -1127,9 +1127,9 @@ export default plugin({
       const onChannelSelect = (action: any) => {
         const cid = action?.channelId
         if (isSnowflake(cid)) {
-          lastObservedStoreChannelId = cid
-          lastValidChannelId = cid
+          lastSelectChannelId = cid
           lastSelectAt = Date.now()
+          lastValidChannelId = cid
         }
       }
       const onFluxChannel = (action: any) => {
@@ -1207,6 +1207,7 @@ export default plugin({
     selectedChannelStores = []
     FluxDispatcher = null
     lastObservedStoreChannelId = ''
+    lastSelectChannelId = ''
     lastSelectAt = 0
     lastFluxChannelId = ''
     lastFluxAt = 0
