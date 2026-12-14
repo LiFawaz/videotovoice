@@ -32,7 +32,7 @@ let registeredCommandIds: string[] = []
 let lastRightActionsMs = 0
 let isBusy = false
 let openChooserFn: ((channelId?: string) => void) | null = null
-let lastSeenChannelId = ''
+let lastFluxChannelId = ''
 let renderedChannelId = ''
 const patches: Array<() => void> = []
 let showErrorModalFn: ((msg: string) => void) | null = null
@@ -52,18 +52,15 @@ function getSettings(storage: any) {
   return Object.assign({}, DefaultSettings, storage?.cache || {})
 }
 
-function getActiveChannelId(override?: string): string {
+function getActiveChannelId(): string {
   const store = SelectedChannelStore || valenced.discord?.stores?.SelectedChannelStore
-  return (
-    String(override || '').trim() ||
-    renderedChannelId ||
-    store?.getChannelId?.() ||
-    store?.getCurrentlySelectedChannelId?.() ||
-    store?.getLastSelectedChannelId?.() ||
-    lastSeenChannelId ||
-    store?.getVoiceChannelId?.() ||
-    ''
-  )
+  const candidates = [
+    store?.getChannelId?.(),
+    lastFluxChannelId,
+    store?.getVoiceChannelId?.(),
+    store?.getLastSelectedChannelId?.(),
+  ]
+  return candidates.map(value => String(value || '').trim()).find(value => /^\d{17,21}$/.test(value)) || ''
 }
 
 function checkVoiceMessagePermission(channelId: string): string | null {
@@ -1034,12 +1031,9 @@ export default plugin({
       if (lookupIcon) VideoIconComp = lookupIcon('VideoIcon') || lookupIcon('FilmIcon') || lookupIcon('MicrophoneIcon')
     } catch {}
 
-    cleanup(getModules(withProps('getVoiceChannelId', 'getChannelId', 'getCurrentlySelectedChannelId'), (m: any) => {
-      if (
-        typeof m?.getVoiceChannelId === 'function' &&
-        typeof m?.getChannelId === 'function' &&
-        typeof m?.getCurrentlySelectedChannelId === 'function'
-      ) {
+    cleanup(getModules(withProps('getVoiceChannelId', 'getChannelId'), (m: any) => {
+      if (typeof m?.getChannelId !== 'function') return
+      if (typeof m?.getLastSelectedChannelId === 'function' || !SelectedChannelStore) {
         SelectedChannelStore = m
       }
     }))
@@ -1051,30 +1045,32 @@ export default plugin({
       PendingReplyStore = store
     }, { max: 1 }))
 
-    cleanup(getModules(withProps('dispatch', 'subscribe'), (disp: any) => {
-      if (typeof disp?.subscribe !== 'function') return
-      FluxDispatcher = disp
-      const onCh = (action: any) => {
-        const channelId = String(action?.channelId || '')
-        if (/^\d{17,21}$/.test(channelId)) lastSeenChannelId = channelId
+    cleanup(getModules(withProps('dispatch', 'subscribe'), (m: any) => {
+      if (typeof m?.subscribe !== 'function' || typeof m?.dispatch !== 'function') return
+      if (typeof m?.register === 'function' || !FluxDispatcher) {
+        FluxDispatcher = m
+        const onCh = (action: any) => {
+          const channelId = String(action?.channelId || '')
+          if (/^\d{17,21}$/.test(channelId)) lastFluxChannelId = channelId
+        }
+        const onChannelSelect = (action: any) => {
+          renderedChannelId = ''
+          onCh(action)
+        }
+        try {
+          FluxDispatcher.subscribe('CHANNEL_SELECT', onChannelSelect)
+          FluxDispatcher.subscribe('VOICE_CHANNEL_SELECT', onCh)
+          FluxDispatcher.subscribe('LOAD_MESSAGES_SUCCESS', onCh)
+          FluxDispatcher.subscribe('ACK_MESSAGES', onCh)
+          cleanup(() => {
+            try { FluxDispatcher?.unsubscribe('CHANNEL_SELECT', onChannelSelect) } catch {}
+            try { FluxDispatcher?.unsubscribe('VOICE_CHANNEL_SELECT', onCh) } catch {}
+            try { FluxDispatcher?.unsubscribe('LOAD_MESSAGES_SUCCESS', onCh) } catch {}
+            try { FluxDispatcher?.unsubscribe('ACK_MESSAGES', onCh) } catch {}
+          })
+        } catch {}
       }
-      const onChannelSelect = (action: any) => {
-        renderedChannelId = ''
-        onCh(action)
-      }
-      try {
-        disp.subscribe('LOAD_MESSAGES_SUCCESS', onCh)
-        disp.subscribe('CHANNEL_SELECT', onChannelSelect)
-        disp.subscribe('VOICE_CHANNEL_SELECT', onCh)
-        disp.subscribe('ACK_MESSAGES', onCh)
-        cleanup(() => {
-          try { disp.unsubscribe('LOAD_MESSAGES_SUCCESS', onCh) } catch {}
-          try { disp.unsubscribe('CHANNEL_SELECT', onChannelSelect) } catch {}
-          try { disp.unsubscribe('VOICE_CHANNEL_SELECT', onCh) } catch {}
-          try { disp.unsubscribe('ACK_MESSAGES', onCh) } catch {}
-        })
-      } catch {}
-    }, { max: 1 }))
+    }))
 
     FileModule = valenced.discord?.native?.FileModule || RN?.NativeModules?.DCDFileManager || RN?.NativeModules?.FileModule || null
     if (!FileModule) cleanup(getModules(withProps('getSize', 'readFile'), (m: any) => { FileModule = m }, { max: 1 }))
