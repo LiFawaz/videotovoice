@@ -20,6 +20,16 @@ interface PreviewData {
   channelId: string
 }
 
+interface ConvertingState {
+  visible: boolean
+  name: string
+  durationText: string
+  isAudio: boolean
+  progress: number
+  statusText: string
+  jobId: string | null
+}
+
 let RestAPI: any = null
 let selectedChannelStores: any[] = []
 let RTCConnectionStore: any = null
@@ -35,6 +45,7 @@ let builtInCommandsRef: any[] | null = null
 let registeredCommandIds: string[] = []
 let rightActionsHooked = false
 let chooserModalOpen = false
+let convertingModalOpen = false
 let previewModalOpen = false
 let errorModalOpen = false
 let isSending = false
@@ -45,17 +56,17 @@ let lastFluxAt = 0
 let lastValidChannelId: string | null = null
 const subscribedDispatchers = new Set<any>()
 type ModalHostApi = {
-  openChooser: (cid: string | null) => void;
-  openError: (msg: string) => void;
-  openPreview: (fileInfo: any) => void;
-};
-const mountedModalHosts: ModalHostApi[] = [];
+  openChooser: (cid: string | null) => void
+  openError: (msg: string) => void
+  openPreview: (fileInfo: any) => void
+}
+const mountedModalHosts: ModalHostApi[] = []
 
 function getActiveModalHost(): ModalHostApi | null {
-  return mountedModalHosts.length > 0 ? mountedModalHosts[mountedModalHosts.length - 1] : null;
+  return mountedModalHosts.length > 0 ? mountedModalHosts[mountedModalHosts.length - 1] : null
 }
 
-const patches: Array<() => void> = [];
+const patches: Array<() => void> = []
 
 function showToast(keySuffix: string, text: string) {
   setTimeout(() => {
@@ -93,14 +104,33 @@ function readStoreChannelId(): string | null {
   return null
 }
 
+function isVoiceOrStageChannel(channelId: string): boolean {
+  try {
+    const ch = ChannelStore?.getChannel?.(channelId)
+    if (ch && (ch.type === 2 || ch.type === 13)) return true
+  } catch {}
+  try {
+    if (RTCConnectionStore?.getChannelId?.() === channelId) return true
+  } catch {}
+  return false
+}
+
 function getActiveChannelId(): string | null {
   const storeCid = readStoreChannelId()
   if (isSnowflake(storeCid) && storeCid !== lastObservedStoreChannelId) {
     lastObservedStoreChannelId = storeCid
     lastSelectAt = Date.now()
     lastValidChannelId = storeCid
+    if (!isVoiceOrStageChannel(storeCid)) {
+      lastFluxChannelId = null
+      lastFluxAt = 0
+    }
   }
-  if (isSnowflake(lastFluxChannelId) && lastFluxAt > lastSelectAt) {
+  if (
+    isSnowflake(lastFluxChannelId) &&
+    lastFluxAt > lastSelectAt &&
+    (lastFluxChannelId === storeCid || isVoiceOrStageChannel(lastFluxChannelId))
+  ) {
     return lastFluxChannelId
   }
   if (isSnowflake(storeCid)) return storeCid
@@ -114,49 +144,49 @@ function getNoChannelMessage(): string {
 }
 
 function openChooser(channelId: string | null) {
-  const host = getActiveModalHost();
+  const host = getActiveModalHost()
   if (!host) {
-    showToast('NOTREADY', 'Video voice menu is still loading. Try again.');
-    return;
+    showToast('NOTREADY', 'Video voice menu is still loading. Try again.')
+    return
   }
-  host.openChooser(channelId);
+  host.openChooser(channelId)
 }
 
 function openErrorModal(msg: string) {
-  const host = getActiveModalHost();
+  const host = getActiveModalHost()
   if (!host) {
-    showToast('NOTREADY', 'Video voice menu is still loading. Try again.');
-    return;
+    showToast('NOTREADY', 'Video voice menu is still loading. Try again.')
+    return
   }
-  host.openError(msg);
+  host.openError(msg)
 }
 
 function openPreviewModal(fileInfo: any) {
-  const host = getActiveModalHost();
+  const host = getActiveModalHost()
   if (!host) {
-    showToast('NOTREADY', 'Video voice menu is still loading. Try again.');
-    return;
+    showToast('NOTREADY', 'Video voice menu is still loading. Try again.')
+    return
   }
-  host.openPreview(fileInfo);
+  host.openPreview(fileInfo)
 }
 
 function canSendVoiceInChannel(channelId: string): boolean {
-  if (!ChannelStore || typeof ChannelStore.getChannel !== 'function') return true;
-  if (!PermissionStore || typeof PermissionStore.can !== 'function') return true;
+  if (!ChannelStore || typeof ChannelStore.getChannel !== 'function') return true
+  if (!PermissionStore || typeof PermissionStore.can !== 'function') return true
 
   try {
-    const channel = ChannelStore.getChannel(channelId);
-    if (!channel) return false;
-    if (!channel.guild_id) return true; // DMs and Group DMs
+    const channel = ChannelStore.getChannel(channelId)
+    if (!channel) return true
+    if (!channel.guild_id) return true // DMs and Group DMs
 
-    const SEND_MESSAGES = 1n << 11n;
-    const SEND_VOICE_MESSAGES = 1n << 46n;
+    const SEND_MESSAGES = 1n << 11n
+    const SEND_VOICE_MESSAGES = 1n << 46n
     return Boolean(
       PermissionStore.can(SEND_MESSAGES, channel) &&
       PermissionStore.can(SEND_VOICE_MESSAGES, channel)
-    );
+    )
   } catch {
-    return false;
+    return true
   }
 }
 
@@ -243,7 +273,11 @@ async function readBytes(path: string): Promise<Uint8Array> {
   return new Uint8Array(ab)
 }
 
-async function uploadAndSendVoiceMessage(preview: PreviewData, channelId: string) {
+async function uploadAndSendVoiceMessage(
+  preview: PreviewData,
+  channelId: string,
+  onProgress?: (pct: number) => void,
+) {
   if (!RestAPI?.post) throw new Error('Discord RestAPI not ready')
   if (!preview.fileSize || preview.fileSize <= 0) throw new Error('Converted OGG file is empty')
 
@@ -261,8 +295,11 @@ async function uploadAndSendVoiceMessage(preview: PreviewData, channelId: string
     const uploadStarted = JSON.parse(String(startUploadRes || '{}'))
     if (uploadStarted.ok && uploadStarted.jobId) {
       nativeUploadStarted = true
-      let uploadState: any = { status: 'running' }
+      let uploadState: any = { status: 'running', progress: 0 }
       while (uploadState.status === 'running') {
+        if (typeof uploadState.progress === 'number' && onProgress) {
+          onProgress(uploadState.progress)
+        }
         await sleep(150)
         const pollUploadRes = await callNativeMethod('com.lifawaz.videovoicemessage.pollUploadOgg', [uploadStarted.jobId])
         uploadState = JSON.parse(String(pollUploadRes || '{}'))
@@ -270,6 +307,7 @@ async function uploadAndSendVoiceMessage(preview: PreviewData, channelId: string
       if (uploadState.status !== 'done' || !uploadState.ok) {
         throw new Error(uploadState.error || 'Native OGG upload failed')
       }
+      if (onProgress) onProgress(100)
     }
   } catch (err) {
     if (nativeUploadStarted) throw err
@@ -284,6 +322,7 @@ async function uploadAndSendVoiceMessage(preview: PreviewData, channelId: string
       body: bytes as any,
     })
     if (!putRes.ok) throw new Error(`Upload failed (${putRes.status})`)
+    if (onProgress) onProgress(100)
   }
 
   const msgBody: any = {
@@ -440,12 +479,23 @@ function renderSendIcon(React: any, View: any, color: string) {
   })
 }
 
+const emptyConvertingState: ConvertingState = {
+  visible: false,
+  name: '',
+  durationText: '',
+  isAudio: false,
+  progress: 0,
+  statusText: 'Converting to voice message... 0%',
+  jobId: null,
+}
+
 function VoiceVmOverlay() {
   const React = valenced.react.React
   const RN = valenced.react.ReactNative
   const { Modal, View, Text, Pressable } = RN
 
   const [chooserVisible, setChooserVisible] = React.useState(false)
+  const [convertingState, setConvertingState] = React.useState(emptyConvertingState as ConvertingState)
   const [targetChannelId, setTargetChannelId] = React.useState('')
   const [previewData, setPreviewData] = React.useState(null as PreviewData | null)
   const [isPlaying, setIsPlaying] = React.useState(false)
@@ -453,9 +503,16 @@ function VoiceVmOverlay() {
   const [waveformWidth, setWaveformWidth] = React.useState(160)
   const [errorMsg, setErrorMsg] = React.useState('')
 
+  const cancelRequestedRef = React.useRef(false)
+  const activeJobIdRef = React.useRef(null as string | null)
+
   const setChooserOpen = (visible: boolean) => {
     chooserModalOpen = visible
     setChooserVisible(visible)
+  }
+  const setConverting = (next: ConvertingState) => {
+    convertingModalOpen = next.visible
+    setConvertingState(next)
   }
   const setPreviewOpen = (data: PreviewData | null) => {
     previewModalOpen = !!data
@@ -480,44 +537,44 @@ function VoiceVmOverlay() {
   React.useEffect(() => {
     const host: ModalHostApi = {
       openChooser: (cid: string | null) => {
-        if (isSending || chooserModalOpen || previewModalOpen || errorModalOpen) return;
-        const activeChannelId = getActiveChannelId();
+        if (isSending || chooserModalOpen || convertingModalOpen || previewModalOpen || errorModalOpen) return
+        const activeChannelId = getActiveChannelId()
         const chId = isSnowflake(activeChannelId)
           ? activeChannelId
-          : (isSnowflake(cid) ? cid : '');
-        if (isSnowflake(chId)) lastValidChannelId = chId;
+          : (isSnowflake(cid) ? cid : '')
+        if (isSnowflake(chId)) lastValidChannelId = chId
         if (!isSnowflake(chId)) {
-          showToast('NOCHANNEL', getNoChannelMessage());
-          return;
+          showToast('NOCHANNEL', getNoChannelMessage())
+          return
         }
         if (!canSendVoiceInChannel(chId)) {
-          host.openError("You don't have permission to send voice messages in this channel.");
-          return;
+          host.openError("You don't have permission to send voice messages in this channel.")
+          return
         }
         if (isSending) {
-          showToast('BUSY', 'Already converting...');
-          return;
+          showToast('BUSY', 'Already converting...')
+          return
         }
-        setTargetChannelId(chId);
-        setChooserOpen(true);
+        setTargetChannelId(chId)
+        setChooserOpen(true)
       },
       openError: (msg: string) => {
-        if (chooserModalOpen || previewModalOpen || errorModalOpen) return;
-        setErrorOpen(String(msg || ''));
+        if (chooserModalOpen || convertingModalOpen || previewModalOpen || errorModalOpen) return
+        setErrorOpen(String(msg || ''))
       },
       openPreview: (fileInfo: any) => {
-        setPreviewOpen(fileInfo);
+        setPreviewOpen(fileInfo)
       },
-    };
-    const existingIdx = mountedModalHosts.indexOf(host);
-    if (existingIdx >= 0) mountedModalHosts.splice(existingIdx, 1);
-    mountedModalHosts.push(host);
+    }
+    const existingIdx = mountedModalHosts.indexOf(host)
+    if (existingIdx >= 0) mountedModalHosts.splice(existingIdx, 1)
+    mountedModalHosts.push(host)
     return () => {
-      const idx = mountedModalHosts.indexOf(host);
-      if (idx >= 0) mountedModalHosts.splice(idx, 1);
-      clearPoll();
-    };
-  }, []);
+      const idx = mountedModalHosts.indexOf(host)
+      if (idx >= 0) mountedModalHosts.splice(idx, 1)
+      clearPoll()
+    }
+  }, [])
 
   React.useEffect(() => {
     clearPoll()
@@ -552,32 +609,88 @@ function VoiceVmOverlay() {
     setCurrentPosMs(0)
     setPreviewOpen(null)
     setChooserOpen(false)
+    setConverting(emptyConvertingState)
     try {
       await callNativeMethod('com.lifawaz.videovoicemessage.stopPreview', [])
     } catch {}
   }
 
-  const handlePickedPath = async (rawPath: string, displayName: string, chId: string) => {
+  const cancelConversion = async () => {
+    cancelRequestedRef.current = true
+    const jobId = activeJobIdRef.current
+    activeJobIdRef.current = null
+    setConverting(emptyConvertingState)
+    if (jobId) {
+      try {
+        await callNativeMethod('com.lifawaz.videovoicemessage.cancelConvertToOgg', [jobId])
+      } catch {}
+    }
+  }
+
+  const handlePickedPath = async (
+    rawPath: string,
+    displayName: string,
+    chId: string,
+    durationText: string,
+    isAudio: boolean,
+  ) => {
     if (!rawPath || isSending) return
     isSending = true
+    cancelRequestedRef.current = false
+    activeJobIdRef.current = null
+
+    const safeName = displayName || rawPath.split('/').pop() || 'voice-message.ogg'
+    setConverting({
+      visible: true,
+      name: safeName,
+      durationText,
+      isAudio,
+      progress: 0,
+      statusText: 'Converting to voice message... 0%',
+      jobId: null,
+    })
+
     try {
-      showToast('CONV', 'Converting to real OGG voice message...')
       const startRes = await callNativeMethod('com.lifawaz.videovoicemessage.startConvertToOgg', [rawPath])
       const started = JSON.parse(String(startRes || '{}'))
       if (!started.ok || !started.jobId) throw new Error(started.error || 'Native OGG conversion could not start')
+
+      activeJobIdRef.current = started.jobId
+      if (cancelRequestedRef.current) {
+        await callNativeMethod('com.lifawaz.videovoicemessage.cancelConvertToOgg', [started.jobId]).catch(() => {})
+        return
+      }
+
       const convertDeadline = Date.now() + 5 * 60 * 1000
-      let parsed: any = { status: 'running' }
+      let parsed: any = { status: 'running', progress: 0 }
       while (parsed.status === 'running') {
+        if (cancelRequestedRef.current) return
         if (Date.now() >= convertDeadline) throw new Error('Video conversion timed out after 5 minutes')
+        const pct = Math.max(0, Math.min(99, Number(parsed.progress) || 0))
+        setConverting({
+          visible: true,
+          name: safeName,
+          durationText,
+          isAudio,
+          progress: pct,
+          statusText: `Converting to voice message... ${pct}%`,
+          jobId: started.jobId,
+        })
         await sleep(150)
+        if (cancelRequestedRef.current) return
         const pollRes = await callNativeMethod('com.lifawaz.videovoicemessage.pollConvertToOgg', [started.jobId])
         parsed = JSON.parse(String(pollRes || '{}'))
       }
-      if (parsed.status !== 'done' || !parsed.ok || !parsed.path) throw new Error(parsed.error || 'Native OGG conversion failed')
 
+      if (cancelRequestedRef.current || parsed.status === 'cancelled') return
+      if (parsed.status !== 'done' || !parsed.ok || !parsed.path) {
+        throw new Error(parsed.error || 'Native OGG conversion failed')
+      }
+
+      activeJobIdRef.current = null
       const nextPreview: PreviewData = {
         path: parsed.path,
-        name: displayName || rawPath.split('/').pop() || 'voice-message.ogg',
+        name: safeName,
         durationSecs: parsed.durationSecs || 5,
         waveform: parsed.waveform || 'AEtWPyUaGA4OEAcA',
         fileSize: Number(parsed.fileSize) || 0,
@@ -588,13 +701,35 @@ function VoiceVmOverlay() {
         const freshChannelId = getActiveChannelId()
         const sendChannelId = isSnowflake(freshChannelId) ? freshChannelId : chId
         if (!isSnowflake(sendChannelId)) {
+          setConverting(emptyConvertingState)
           showToast('NOCHANNEL', getNoChannelMessage())
           return
         }
         nextPreview.channelId = sendChannelId
-        await uploadAndSendVoiceMessage(nextPreview, sendChannelId)
+        setConverting({
+          visible: true,
+          name: safeName,
+          durationText: formatDuration(nextPreview.durationSecs),
+          isAudio,
+          progress: 0,
+          statusText: 'Uploading voice message... 0%',
+          jobId: null,
+        })
+        await uploadAndSendVoiceMessage(nextPreview, sendChannelId, (upPct) => {
+          setConverting({
+            visible: true,
+            name: safeName,
+            durationText: formatDuration(nextPreview.durationSecs),
+            isAudio,
+            progress: upPct,
+            statusText: `Uploading voice message... ${upPct}%`,
+            jobId: null,
+          })
+        })
+        setConverting(emptyConvertingState)
         showToast('SENT', 'Voice message sent!')
       } else {
+        setConverting(emptyConvertingState)
         pausedPosMsRef.current = 0
         wasPlayingRef.current = false
         setCurrentPosMs(0)
@@ -602,13 +737,16 @@ function VoiceVmOverlay() {
         openPreviewModal(nextPreview)
       }
     } catch (err: any) {
+      setConverting(emptyConvertingState)
+      if (cancelRequestedRef.current) return
       if (isPermissionError(err)) {
         openErrorModal("You don't have permission to send voice messages in this channel.")
       } else {
         showToast('ERR', String(err?.message || 'Conversion failed'))
       }
     } finally {
-      isSending = false;
+      activeJobIdRef.current = null
+      isSending = false
     }
   }
 
@@ -629,7 +767,10 @@ function VoiceVmOverlay() {
       const media = await picker.openPicker({ mediaType: 'video', multiple: false })
       if (!media?.path) return
       const name = media.filename || String(media.path).split('/').pop() || 'video.mp4'
-      await handlePickedPath(media.path, name, chId)
+      const rawDur = Number(media.duration) || 0
+      const durSecs = rawDur > 1000 ? rawDur / 1000 : rawDur
+      const durText = durSecs > 0 ? formatDuration(durSecs) : ''
+      await handlePickedPath(media.path, name, chId, durText, false)
     } catch (err: any) {
       if (err?.code !== 'E_PICKER_CANCELLED') {
         showToast('ERR', String(err?.message || 'Could not pick video'))
@@ -661,7 +802,7 @@ function VoiceVmOverlay() {
       const path = item?.fileCopyUri || item?.uri
       if (!path) return
       const name = item?.name || String(path).split('/').pop() || 'audio'
-      await handlePickedPath(path, name, chId)
+      await handlePickedPath(path, name, chId, '', true)
     } catch (err: any) {
       const msg = String(err?.message || err?.code || '')
       if (!msg.toLowerCase().includes('cancel')) {
@@ -727,7 +868,7 @@ function VoiceVmOverlay() {
         showToast('ERR', String(err?.message || 'Failed to send voice message'))
       }
     } finally {
-      isSending = false;
+      isSending = false
     }
   }
 
@@ -883,6 +1024,124 @@ function VoiceVmOverlay() {
     ),
     React.createElement(
       Modal,
+      { visible: convertingState.visible, transparent: true, animationType: 'fade', onRequestClose: cancelConversion },
+      React.createElement(
+        View,
+        {
+          style: {
+            flex: 1,
+            backgroundColor: 'rgba(0, 0, 0, 0.62)',
+            alignItems: 'center',
+            justifyContent: 'center',
+            paddingHorizontal: 24,
+          },
+        },
+        React.createElement(
+          View,
+          {
+            style: {
+              width: '100%',
+              maxWidth: 310,
+              borderRadius: 22,
+              padding: 18,
+              backgroundColor: 'rgba(15, 17, 23, 0.94)',
+              borderWidth: 1,
+              borderColor: 'rgba(255, 255, 255, 0.14)',
+            },
+          },
+          React.createElement(
+            Text,
+            { style: { color: '#ffffff', fontSize: 17, fontWeight: '700', textAlign: 'center', marginBottom: 14 } },
+            'Preparing Voice Message',
+          ),
+          React.createElement(
+            View,
+            {
+              style: {
+                borderRadius: 14,
+                paddingHorizontal: 12,
+                paddingVertical: 10,
+                marginBottom: 16,
+                backgroundColor: 'rgba(255, 255, 255, 0.06)',
+                borderWidth: 1,
+                borderColor: 'rgba(255, 255, 255, 0.10)',
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+              },
+            },
+            React.createElement(
+              View,
+              { style: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10 } },
+              convertingState.isAudio
+                ? renderMicIcon(React, View, '#b5bac1')
+                : renderCameraIcon(React, View, '#b5bac1'),
+              React.createElement(
+                Text,
+                { numberOfLines: 1, style: { flex: 1, color: '#f2f3f5', fontSize: 13, fontWeight: '600' } },
+                convertingState.name,
+              ),
+            ),
+            convertingState.durationText
+              ? React.createElement(
+                  Text,
+                  { style: { color: '#949ba4', fontSize: 12, fontWeight: '600' } },
+                  convertingState.durationText,
+                )
+              : null,
+          ),
+          React.createElement(
+            View,
+            {
+              style: {
+                height: 6,
+                borderRadius: 3,
+                backgroundColor: 'rgba(255, 255, 255, 0.12)',
+                overflow: 'hidden',
+                marginBottom: 10,
+              },
+            },
+            React.createElement(View, {
+              style: {
+                height: 6,
+                borderRadius: 3,
+                backgroundColor: '#5865F2',
+                width: `${Math.max(4, Math.min(100, convertingState.progress))}%`,
+              },
+            }),
+          ),
+          React.createElement(
+            Text,
+            { style: { color: '#f2f3f5', fontSize: 13, fontWeight: '600', textAlign: 'center' } },
+            convertingState.statusText,
+          ),
+          React.createElement(
+            Text,
+            { style: { color: '#949ba4', fontSize: 11, textAlign: 'center', marginTop: 3, marginBottom: 16 } },
+            'Stay on this screen until ready',
+          ),
+          React.createElement(
+            Pressable,
+            {
+              onPress: cancelConversion,
+              style: {
+                height: 42,
+                borderRadius: 14,
+                backgroundColor: 'rgba(255, 255, 255, 0.10)',
+                borderWidth: 1,
+                borderColor: 'rgba(255, 255, 255, 0.12)',
+                alignItems: 'center',
+                justifyContent: 'center',
+              },
+            },
+            React.createElement(Text, { style: { color: '#ffffff', fontSize: 14, fontWeight: '600' } }, 'Cancel'),
+          ),
+        ),
+      ),
+    ),
+    React.createElement(
+      Modal,
       { visible: !!previewData, transparent: true, animationType: 'fade', onRequestClose: resetAll },
       React.createElement(
         View,
@@ -1014,7 +1273,7 @@ function VoiceVmOverlay() {
 }
 
 function hasOpenVideoModal(): boolean {
-  return chooserModalOpen || previewModalOpen || errorModalOpen
+  return chooserModalOpen || convertingModalOpen || previewModalOpen || errorModalOpen
 }
 
 function wrapWithChatButton(tree: any, React: any, RN: any, storage: any) {
@@ -1040,7 +1299,7 @@ function wrapWithChatButton(tree: any, React: any, RN: any, storage: any) {
         hitSlop: { top: 8, bottom: 8, left: 6, right: 6 },
         accessibilityLabel: 'Send Video Voice Message',
         onPress: () => {
-          if (isSending || chooserModalOpen || previewModalOpen || errorModalOpen) return
+          if (isSending || hasOpenVideoModal()) return
           openChooser(getActiveChannelId())
         },
         style: {
@@ -1091,10 +1350,10 @@ function registerBuiltInCommands(cmds: any[], jsonStorage: any) {
         showToast('NOCHANNEL', getNoChannelMessage())
         return
       }
-      const host = getActiveModalHost();
+      const host = getActiveModalHost()
       if (!host) {
-        showToast('NOTREADY', 'Video voice menu is still loading. Try again.');
-        return;
+        showToast('NOTREADY', 'Video voice menu is still loading. Try again.')
+        return
       }
       host.openChooser(freshChannelId)
     },
@@ -1197,12 +1456,18 @@ export default plugin({
           lastObservedStoreChannelId = cid
           lastSelectAt = Date.now()
           lastValidChannelId = cid
+          if (!isVoiceOrStageChannel(cid)) {
+            lastFluxChannelId = null
+            lastFluxAt = 0
+          }
         }
       }
       const onFluxChat = (action: any) => {
         if (action?.type === 'LOAD_MESSAGES_SUCCESS' && (action?.isBefore || action?.isAfter)) return
         const cid = action?.channelId
-        if (isSnowflake(cid)) {
+        if (!isSnowflake(cid)) return
+        const storeCid = readStoreChannelId()
+        if (cid === storeCid || isVoiceOrStageChannel(cid)) {
           lastFluxChannelId = cid
           lastFluxAt = Date.now()
           lastValidChannelId = cid
@@ -1212,16 +1477,12 @@ export default plugin({
       disp.subscribe('LOAD_MESSAGES_SUCCESS', onFluxChat)
       disp.subscribe('LOAD_MESSAGES', onFluxChat)
       disp.subscribe('VOICE_CHANNEL_SELECT', onFluxChat)
-      disp.subscribe('CHANNEL_PRELOAD', onFluxChat)
-      disp.subscribe('ACK_MESSAGES', onFluxChat)
       cleanup(() => {
         try {
           disp.unsubscribe?.('CHANNEL_SELECT', onSelect)
           disp.unsubscribe?.('LOAD_MESSAGES_SUCCESS', onFluxChat)
           disp.unsubscribe?.('LOAD_MESSAGES', onFluxChat)
           disp.unsubscribe?.('VOICE_CHANNEL_SELECT', onFluxChat)
-          disp.unsubscribe?.('CHANNEL_PRELOAD', onFluxChat)
-          disp.unsubscribe?.('ACK_MESSAGES', onFluxChat)
         } catch {}
       })
     }))
@@ -1266,7 +1527,7 @@ export default plugin({
     activeStorage = null
     isSending = false
     selectedChannelStores = []
-    mountedModalHosts.length = 0;
+    mountedModalHosts.length = 0
     subscribedDispatchers.clear()
     FluxDispatcher = null
     lastObservedStoreChannelId = null
@@ -1276,6 +1537,7 @@ export default plugin({
     lastValidChannelId = null
     rightActionsHooked = false
     chooserModalOpen = false
+    convertingModalOpen = false
     previewModalOpen = false
     errorModalOpen = false
     for (const unpatch of patches.splice(0)) {
