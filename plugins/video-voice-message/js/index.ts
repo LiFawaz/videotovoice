@@ -402,6 +402,9 @@ function VoiceVmOverlay() {
     return () => {
       openChooserFn = null
       showErrorModalFn = null
+      chooserModalOpen = false
+      previewModalOpen = false
+      errorModalOpen = false
       clearPoll()
     }
   }, [])
@@ -1144,6 +1147,10 @@ export default plugin({
   },
   stop() {
     activeStorage = null
+    rightActionsHooked = false
+    chooserModalOpen = false
+    previewModalOpen = false
+    errorModalOpen = false
     renderedChannelId = ''
     for (const unpatch of patches.splice(0)) {
       try { unpatch() } catch {}
