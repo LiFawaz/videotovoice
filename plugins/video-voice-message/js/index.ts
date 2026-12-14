@@ -64,20 +64,24 @@ function isSnowflake(value: any): value is string {
 }
 
 function readStoreChannelId(): string {
-  for (const store of selectedChannelStores) {
-    if (!store) continue
-    const getters = [
-      'getChannelId',
-      'getCurrentlySelectedChannelId',
-      'getLastSelectedChannelId',
-      'getVoiceChannelId',
-    ]
-    for (const getter of getters) {
-      try {
-        const cid = store?.[getter]?.()
-        if (isSnowflake(cid)) return cid
-      } catch {}
-    }
+  for (const m of selectedChannelStores) {
+    if (!m) continue
+    try {
+      const cid = m?.getChannelId?.()
+      if (isSnowflake(cid)) return cid
+    } catch {}
+    try {
+      const cid = m?.getCurrentlySelectedChannelId?.()
+      if (isSnowflake(cid)) return cid
+    } catch {}
+    try {
+      const cid = m?.getLastSelectedChannelId?.()
+      if (isSnowflake(cid)) return cid
+    } catch {}
+    try {
+      const cid = m?.getVoiceChannelId?.()
+      if (isSnowflake(cid)) return cid
+    } catch {}
   }
   return ''
 }
@@ -91,14 +95,21 @@ function getActiveChannelId(): string {
     }
     lastValidChannelId = storeCid
   }
-  if (isSnowflake(lastFluxChannelId) && lastFluxAt > lastSelectAt) {
-    lastValidChannelId = lastFluxChannelId
-    return lastFluxChannelId
+  const fluxCid = isSnowflake(lastFluxChannelId) ? lastFluxChannelId : ''
+  if (fluxCid && lastFluxAt > lastSelectAt) {
+    lastValidChannelId = fluxCid
+    return fluxCid
   }
-  const candidates = [storeCid, lastFluxChannelId, lastObservedStoreChannelId, lastValidChannelId]
-  const channelId = candidates.find(isSnowflake) || ''
+  if (!isSnowflake(storeCid) && !fluxCid) {
+    return isSnowflake(lastValidChannelId) ? lastValidChannelId : ''
+  }
+  const channelId = [storeCid, fluxCid, lastObservedStoreChannelId, lastValidChannelId].find(isSnowflake) || ''
   if (isSnowflake(channelId)) lastValidChannelId = channelId
   return channelId
+}
+
+function getNoChannelMessage(): string {
+  return `No channel (stores=${selectedChannelStores.length}, store=${readStoreChannelId()}, flux=${lastFluxChannelId}, valid=${lastValidChannelId})`
 }
 
 function checkVoiceMessagePermission(channelId: string): string | null {
@@ -417,13 +428,12 @@ function VoiceVmOverlay() {
       if (chooserModalOpen || previewModalOpen || errorModalOpen) return
       setErrorOpen(String(msg || ''))
     }
-    openChooserFn = (explicitChannelId?: string | null) => {
+    openChooserFn = () => {
       if (isSending || chooserModalOpen || previewModalOpen || errorModalOpen) return
-      const explicitId = String(explicitChannelId || '')
-      const chId = isSnowflake(explicitId) ? explicitId : getActiveChannelId()
+      const chId = getActiveChannelId()
       if (isSnowflake(chId)) lastValidChannelId = chId
       if (!isSnowflake(chId)) {
-        showToast('NOCHANNEL', `No channel (stores=${selectedChannelStores.length}, store=${readStoreChannelId()}, flux=${lastFluxChannelId}, valid=${lastValidChannelId})`)
+        showToast('NOCHANNEL', getNoChannelMessage())
         return
       }
       const permErr = checkVoiceMessagePermission(chId)
@@ -504,8 +514,14 @@ function VoiceVmOverlay() {
       }
 
       if (getSettings(activeStorage).confirmSend === false) {
-        if (!chId) throw new Error('Open a chat channel first')
-        await uploadAndSendVoiceMessage(nextPreview, chId)
+        const freshChannelId = getActiveChannelId()
+        const sendChannelId = isSnowflake(freshChannelId) ? freshChannelId : chId
+        if (!isSnowflake(sendChannelId)) {
+          showToast('NOCHANNEL', getNoChannelMessage())
+          return
+        }
+        nextPreview.channelId = sendChannelId
+        await uploadAndSendVoiceMessage(nextPreview, sendChannelId)
         showToast('SENT', 'Voice message sent!')
       } else {
         pausedPosMsRef.current = 0
@@ -526,7 +542,12 @@ function VoiceVmOverlay() {
   }
 
   const pickVideo = async () => {
-    const chId = targetChannelId || getActiveChannelId()
+    const chId = getActiveChannelId()
+    if (!isSnowflake(chId)) {
+      showToast('NOCHANNEL', getNoChannelMessage())
+      setChooserOpen(false)
+      return
+    }
     setChooserOpen(false)
     const picker = getVideoPicker()
     if (!picker?.openPicker) {
@@ -546,7 +567,12 @@ function VoiceVmOverlay() {
   }
 
   const pickAudio = async () => {
-    const chId = targetChannelId || getActiveChannelId()
+    const chId = getActiveChannelId()
+    if (!isSnowflake(chId)) {
+      showToast('NOCHANNEL', getNoChannelMessage())
+      setChooserOpen(false)
+      return
+    }
     setChooserOpen(false)
     const docPicker = getDocPicker()
     if (!docPicker) {
@@ -607,10 +633,15 @@ function VoiceVmOverlay() {
   const handleSend = async () => {
     if (!previewData || isSending) return
     const snap = previewData
-    const chId = snap.channelId
     isSending = true
     try {
-      if (!chId) throw new Error('Open a chat channel first')
+      const freshChannelId = getActiveChannelId()
+      const chId = isSnowflake(freshChannelId) ? freshChannelId : snap.channelId
+      if (!isSnowflake(chId)) {
+        showToast('NOCHANNEL', getNoChannelMessage())
+        return
+      }
+      snap.channelId = chId
       const permErr = checkVoiceMessagePermission(chId)
       if (permErr) {
         showErrorModalFn?.(permErr)
@@ -941,10 +972,12 @@ function wrapWithChatButton(tree: any, React: any, RN: any, storage: any) {
         onPress: () => {
           if (isSending || hasOpenVideoModal()) return
           const freshChannelId = getActiveChannelId()
-          const channelId = isSnowflake(freshChannelId) ? freshChannelId : lastValidChannelId
-          if (isSnowflake(channelId)) lastValidChannelId = channelId
-          if (openChooserFn) openChooserFn(isSnowflake(channelId) ? channelId : undefined)
-          else showToast('WAIT', 'Open a chat channel first')
+          if (!isSnowflake(freshChannelId)) {
+            showToast('NOCHANNEL', getNoChannelMessage())
+            return
+          }
+          if (openChooserFn) openChooserFn()
+          else showToast('NOCHANNEL', getNoChannelMessage())
         },
         style: {
           width: 34,
@@ -989,8 +1022,13 @@ function registerBuiltInCommands(cmds: any[], jsonStorage: any) {
         showToast('CMDOFF', '/videovoicemessage is disabled in settings')
         return
       }
-      if (openChooserFn) openChooserFn(ctx?.channel?.id || '')
-      else showToast('WAIT', 'Open a chat channel first')
+      const freshChannelId = getActiveChannelId()
+      if (!isSnowflake(freshChannelId)) {
+        showToast('NOCHANNEL', getNoChannelMessage())
+        return
+      }
+      if (openChooserFn) openChooserFn()
+      else showToast('NOCHANNEL', getNoChannelMessage())
     },
   }
   const idx = cmds.findIndex(c => c?.id === cmd.id)
@@ -1065,11 +1103,13 @@ export default plugin({
       if (lookupIcon) VideoIconComp = lookupIcon('VideoIcon') || lookupIcon('FilmIcon') || lookupIcon('MicrophoneIcon')
     } catch {}
 
-    const addSelectedChannelStore = (m: any) => {
-      if (m && !selectedChannelStores.includes(m)) selectedChannelStores.push(m)
+    const addSelectedChannelStore = (m: any, source: string) => {
+      if (!m || selectedChannelStores.includes(m)) return
+      selectedChannelStores.push(m)
+      console.log(`[VideoVoiceMessage] SelectedChannelStore matched via ${source}; stores=${selectedChannelStores.length}`)
     }
-    cleanup(getModules(withProps('getVoiceChannelId', 'getChannelId'), addSelectedChannelStore))
-    cleanup(getModules(withProps('getChannelId', 'getLastSelectedChannelId'), addSelectedChannelStore))
+    cleanup(getModules(withProps('getVoiceChannelId', 'getChannelId'), (m: any) => addSelectedChannelStore(m, 'getVoiceChannelId + getChannelId')))
+    cleanup(getModules(withProps('getChannelId', 'getLastSelectedChannelId'), (m: any) => addSelectedChannelStore(m, 'getChannelId + getLastSelectedChannelId')))
     cleanup(getModules(withProps('getChannel', 'hasChannel'), (m: any) => { ChannelStore = m }, { max: 1 }))
     cleanup(getModules(withProps('getChannelId', 'getRTCConnectionId'), (m: any) => { RTCConnectionStore = m }, { max: 1 }))
     cleanup(getModules(withProps('can', 'computePermissions'), (m: any) => { PermissionStore = m }, { max: 1 }))
