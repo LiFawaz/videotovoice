@@ -138,17 +138,22 @@ function openPreviewModal(fileInfo: any) {
 }
 
 function canSendVoiceInChannel(channelId: string): boolean {
+  if (!ChannelStore || typeof ChannelStore.getChannel !== 'function') return true;
+  if (!PermissionStore || typeof PermissionStore.can !== 'function') return true;
+
   try {
-    const ch = ChannelStore?.getChannel?.(channelId);
-    if (!ch || !ch.guild_id) return true; // DMs and Group DMs
-    if (!PermissionStore || typeof PermissionStore.can !== 'function') return true;
+    const channel = ChannelStore.getChannel(channelId);
+    if (!channel) return false;
+    if (!channel.guild_id) return true; // DMs and Group DMs
+
     const SEND_MESSAGES = 1n << 11n;
     const SEND_VOICE_MESSAGES = 1n << 46n;
-    const sendPerm = PermissionsConstants?.SEND_MESSAGES ?? SEND_MESSAGES;
-    const voicePerm = PermissionsConstants?.SEND_VOICE_MESSAGES ?? SEND_VOICE_MESSAGES;
-    return Boolean(PermissionStore.can(sendPerm, ch) && PermissionStore.can(voicePerm, ch));
+    return Boolean(
+      PermissionStore.can(SEND_MESSAGES, channel) &&
+      PermissionStore.can(SEND_VOICE_MESSAGES, channel)
+    );
   } catch {
-    return true;
+    return false;
   }
 }
 
