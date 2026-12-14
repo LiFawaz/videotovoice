@@ -18,7 +18,7 @@ interface PreviewData {
 }
 
 let RestAPI: any = null
-let SelectedChannelStore: any = null
+let selectedChannelStores: any[] = []
 let RTCConnectionStore: any = null
 let ChannelStore: any = null
 let PermissionStore: any = null
@@ -62,24 +62,33 @@ function isSnowflake(value: any): value is string {
   return typeof value === 'string' && /^\d{17,21}$/.test(value)
 }
 
+function readStoreChannelId(): string {
+  for (const m of selectedChannelStores) {
+    const candidates = [
+      m?.getChannelId?.(),
+      m?.getCurrentlySelectedChannelId?.(),
+      m?.getLastSelectedChannelId?.(),
+      m?.getVoiceChannelId?.(),
+    ]
+    const cid = candidates.find(isSnowflake)
+    if (cid) return cid
+  }
+  return ''
+}
+
 function getActiveChannelId(): string {
-  const storeCid = SelectedChannelStore?.getChannelId?.()
+  const storeCid = readStoreChannelId()
   if (isSnowflake(storeCid) && storeCid !== lastObservedStoreChannelId) {
     lastObservedStoreChannelId = storeCid
     lastSelectAt = Date.now()
   }
-  if (
-    isSnowflake(lastFluxChannelId) &&
-    lastFluxAt > lastSelectAt &&
-    Date.now() - lastFluxAt < 120000
-  ) {
+  if (isSnowflake(lastFluxChannelId) && lastFluxAt > lastSelectAt) {
     return lastFluxChannelId
   }
   const candidates = [
     storeCid,
     lastFluxChannelId,
-    SelectedChannelStore?.getVoiceChannelId?.(),
-    SelectedChannelStore?.getLastSelectedChannelId?.(),
+    lastObservedStoreChannelId,
   ]
   return candidates.find(isSnowflake) || ''
 }
@@ -1086,10 +1095,7 @@ export default plugin({
     } catch {}
 
     cleanup(getModules(withProps('getVoiceChannelId', 'getChannelId'), (m: any) => {
-      if (typeof m?.getChannelId !== 'function') return
-      if (typeof m?.getLastSelectedChannelId === 'function' || !SelectedChannelStore) {
-        SelectedChannelStore = m
-      }
+      if (!selectedChannelStores.includes(m)) selectedChannelStores.push(m)
     }))
     cleanup(getModules(withProps('getChannel', 'hasChannel'), (m: any) => { ChannelStore = m }, { max: 1 }))
     cleanup(getModules(withProps('getChannelId', 'getRTCConnectionId'), (m: any) => { RTCConnectionStore = m }, { max: 1 }))
@@ -1100,40 +1106,48 @@ export default plugin({
       PendingReplyStore = store
     }, { max: 1 }))
 
+    const subscribedDispatchers = new Set<any>()
     cleanup(getModules(withProps('dispatch', 'subscribe'), (m: any) => {
       if (typeof m?.subscribe !== 'function' || typeof m?.dispatch !== 'function') return
-      if (typeof m?.register === 'function' || !FluxDispatcher) {
-        FluxDispatcher = m
-        const onChannelSelect = (action: any) => {
-          const cid = action?.channelId
-          if (isSnowflake(cid)) {
-            lastObservedStoreChannelId = cid
-            lastSelectAt = Date.now()
-          }
+      if (subscribedDispatchers.has(m)) return
+      subscribedDispatchers.add(m)
+      if (!FluxDispatcher) FluxDispatcher = m
+
+      const onChannelSelect = (action: any) => {
+        const cid = action?.channelId
+        if (isSnowflake(cid)) {
+          lastObservedStoreChannelId = cid
+          lastSelectAt = Date.now()
         }
-        const onFluxChannel = (action: any) => {
-          if (action?.type === 'LOAD_MESSAGES_SUCCESS' && (action?.isBefore || action?.isAfter)) return
-          const cid = action?.channelId
-          if (isSnowflake(cid)) {
-            lastFluxChannelId = cid
-            lastFluxAt = Date.now()
-          }
-        }
-        try {
-          FluxDispatcher.subscribe('CHANNEL_SELECT', onChannelSelect)
-          FluxDispatcher.subscribe('VOICE_CHANNEL_SELECT', onFluxChannel)
-          FluxDispatcher.subscribe('LOAD_MESSAGES_SUCCESS', onFluxChannel)
-          FluxDispatcher.subscribe('CHANNEL_PRELOAD', onFluxChannel)
-          FluxDispatcher.subscribe('ACK_MESSAGES', onFluxChannel)
-          cleanup(() => {
-            try { FluxDispatcher?.unsubscribe('CHANNEL_SELECT', onChannelSelect) } catch {}
-            try { FluxDispatcher?.unsubscribe('VOICE_CHANNEL_SELECT', onFluxChannel) } catch {}
-            try { FluxDispatcher?.unsubscribe('LOAD_MESSAGES_SUCCESS', onFluxChannel) } catch {}
-            try { FluxDispatcher?.unsubscribe('CHANNEL_PRELOAD', onFluxChannel) } catch {}
-            try { FluxDispatcher?.unsubscribe('ACK_MESSAGES', onFluxChannel) } catch {}
-          })
-        } catch {}
       }
+      const onFluxChannel = (action: any) => {
+        if (action?.type === 'LOAD_MESSAGES_SUCCESS' && (action?.isBefore || action?.isAfter)) return
+        const cid = action?.channelId
+        if (isSnowflake(cid)) {
+          lastFluxChannelId = cid
+          lastFluxAt = Date.now()
+        }
+      }
+
+      const fluxEvents = [
+        'VOICE_CHANNEL_SELECT',
+        'LOAD_MESSAGES',
+        'LOAD_MESSAGES_SUCCESS',
+        'CHANNEL_PRELOAD',
+        'ACK_MESSAGES',
+      ]
+      try {
+        m.subscribe('CHANNEL_SELECT', onChannelSelect)
+        for (const event of fluxEvents) m.subscribe(event, onFluxChannel)
+        cleanup(() => {
+          try { m.unsubscribe('CHANNEL_SELECT', onChannelSelect) } catch {}
+          for (const event of fluxEvents) {
+            try { m.unsubscribe(event, onFluxChannel) } catch {}
+          }
+          subscribedDispatchers.delete(m)
+          if (FluxDispatcher === m) FluxDispatcher = null
+        })
+      } catch {}
     }))
 
     FileModule = valenced.discord?.native?.FileModule || RN?.NativeModules?.DCDFileManager || RN?.NativeModules?.FileModule || null
@@ -1174,6 +1188,12 @@ export default plugin({
   },
   stop() {
     activeStorage = null
+    selectedChannelStores = []
+    FluxDispatcher = null
+    lastObservedStoreChannelId = ''
+    lastSelectAt = 0
+    lastFluxChannelId = ''
+    lastFluxAt = 0
     rightActionsHooked = false
     chooserModalOpen = false
     previewModalOpen = false
