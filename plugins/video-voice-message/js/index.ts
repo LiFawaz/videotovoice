@@ -34,7 +34,8 @@ let rightActionsHooked = false
 let chooserModalOpen = false
 let previewModalOpen = false
 let errorModalOpen = false
-let isBusy = false
+let isSending = false
+let lastValidChannelId = ''
 let openChooserFn: ((channelId?: string) => void) | null = null
 let lastObservedStoreChannelId = ''
 let lastSelectAt = 0
@@ -63,34 +64,41 @@ function isSnowflake(value: any): value is string {
 }
 
 function readStoreChannelId(): string {
-  for (const m of selectedChannelStores) {
-    const candidates = [
-      m?.getChannelId?.(),
-      m?.getCurrentlySelectedChannelId?.(),
-      m?.getLastSelectedChannelId?.(),
-      m?.getVoiceChannelId?.(),
+  for (const store of selectedChannelStores) {
+    if (!store) continue
+    const getters = [
+      'getChannelId',
+      'getCurrentlySelectedChannelId',
+      'getLastSelectedChannelId',
+      'getVoiceChannelId',
     ]
-    const cid = candidates.find(isSnowflake)
-    if (cid) return cid
+    for (const getter of getters) {
+      try {
+        const cid = store?.[getter]?.()
+        if (isSnowflake(cid)) return cid
+      } catch {}
+    }
   }
   return ''
 }
 
 function getActiveChannelId(): string {
   const storeCid = readStoreChannelId()
-  if (isSnowflake(storeCid) && storeCid !== lastObservedStoreChannelId) {
-    lastObservedStoreChannelId = storeCid
-    lastSelectAt = Date.now()
+  if (isSnowflake(storeCid)) {
+    if (storeCid !== lastObservedStoreChannelId) {
+      lastObservedStoreChannelId = storeCid
+      lastSelectAt = Date.now()
+    }
+    lastValidChannelId = storeCid
   }
   if (isSnowflake(lastFluxChannelId) && lastFluxAt > lastSelectAt) {
+    lastValidChannelId = lastFluxChannelId
     return lastFluxChannelId
   }
-  const candidates = [
-    storeCid,
-    lastFluxChannelId,
-    lastObservedStoreChannelId,
-  ]
-  return candidates.find(isSnowflake) || ''
+  const candidates = [storeCid, lastFluxChannelId, lastObservedStoreChannelId, lastValidChannelId]
+  const channelId = candidates.find(isSnowflake) || ''
+  if (isSnowflake(channelId)) lastValidChannelId = channelId
+  return channelId
 }
 
 function checkVoiceMessagePermission(channelId: string): string | null {
@@ -410,16 +418,20 @@ function VoiceVmOverlay() {
       setErrorOpen(String(msg || ''))
     }
     openChooserFn = (explicitChannelId?: string | null) => {
-      if (chooserModalOpen || previewModalOpen || errorModalOpen) return
-      const chId = /^\d{17,21}$/.test(String(explicitChannelId || ''))
-        ? String(explicitChannelId)
-        : getActiveChannelId()
+      if (isSending || chooserModalOpen || previewModalOpen || errorModalOpen) return
+      const explicitId = String(explicitChannelId || '')
+      const chId = isSnowflake(explicitId) ? explicitId : getActiveChannelId()
+      if (isSnowflake(chId)) lastValidChannelId = chId
+      if (!isSnowflake(chId)) {
+        showToast('NOCHANNEL', 'Open a chat channel first')
+        return
+      }
       const permErr = checkVoiceMessagePermission(chId)
       if (permErr) {
         showErrorModalFn?.(permErr)
         return
       }
-      if (isBusy) {
+      if (isSending) {
         showToast('BUSY', 'Already converting...')
         return
       }
@@ -475,8 +487,8 @@ function VoiceVmOverlay() {
   }
 
   const handlePickedPath = async (rawPath: string, displayName: string, chId: string) => {
-    if (!rawPath || isBusy) return
-    isBusy = true
+    if (!rawPath || isSending) return
+    isSending = true
     try {
       showToast('CONV', 'Converting to real OGG voice message...')
       const rawRes = await callNativeMethod('com.lifawaz.videovoicemessage.convertToOgg', [rawPath])
@@ -509,7 +521,7 @@ function VoiceVmOverlay() {
         showToast('ERR', String(err?.message || 'Conversion failed'))
       }
     } finally {
-      isBusy = false
+      isSending = false;
     }
   }
 
@@ -593,10 +605,10 @@ function VoiceVmOverlay() {
   }
 
   const handleSend = async () => {
-    if (!previewData || isBusy) return
+    if (!previewData || isSending) return
     const snap = previewData
     const chId = snap.channelId
-    isBusy = true
+    isSending = true
     try {
       if (!chId) throw new Error('Open a chat channel first')
       const permErr = checkVoiceMessagePermission(chId)
@@ -614,7 +626,7 @@ function VoiceVmOverlay() {
         showToast('ERR', String(err?.message || 'Failed to send voice message'))
       }
     } finally {
-      isBusy = false
+      isSending = false;
     }
   }
 
@@ -900,34 +912,15 @@ function VoiceVmOverlay() {
   )
 }
 
-function extractChannelIdFromTreeOrFiber(node: any): string {
-  const walkDown = (current: any, depth = 0): string => {
-    if (!current || typeof current !== 'object' || depth > 20) return ''
-    const p = current.props
-    const cid = p?.channelId ?? p?.channel?.id
-    if (cid != null && /^\d{17,21}$/.test(String(cid))) return String(cid)
-    if (Array.isArray(p?.children)) {
-      for (const child of p.children) {
-        const found = walkDown(child, depth + 1)
-        if (found) return found
-      }
-    } else if (p?.children) {
-      return walkDown(p.children, depth + 1)
-    }
-    return ''
-  }
-
-  const downward = walkDown(node)
-  if (downward) return downward
-
+function extractChannelIdFromFiber(node: any): string {
   let fiber = node?._owner
   let steps = 0
   while (fiber && steps < 40) {
     const candidates = [fiber.pendingProps, fiber.memoizedProps, fiber.stateNode?.props]
-    for (const p of candidates) {
-      if (!p || typeof p !== 'object') continue
-      const cid = p.channelId ?? p.channel?.id ?? p.threadId ?? p.chatChannelId
-      if (typeof cid === 'string' && /^\d{17,21}$/.test(cid)) return cid
+    for (const props of candidates) {
+      if (!props || typeof props !== 'object') continue
+      const cid = props.channelId ?? props.channel?.id ?? props.threadId ?? props.chatChannelId
+      if (isSnowflake(cid)) return cid
     }
     fiber = fiber.return
     steps++
@@ -935,22 +928,13 @@ function extractChannelIdFromTreeOrFiber(node: any): string {
   return ''
 }
 
-function hasVideoButtonKey(node: any, depth = 0): boolean {
-  if (!node || typeof node !== 'object' || depth > 12) return false
-  if (node.key === 'lifawaz-videovm-btn') return true
-  const children = node.props?.children
-  if (Array.isArray(children)) return children.some(child => hasVideoButtonKey(child, depth + 1))
-  return children ? hasVideoButtonKey(children, depth + 1) : false
-}
-
 function hasOpenVideoModal(): boolean {
   return chooserModalOpen || previewModalOpen || errorModalOpen
 }
 
 function wrapWithChatButton(tree: any, React: any, RN: any, storage: any) {
-  if (tree?.key === 'lifawaz-videovm-wrap' || hasVideoButtonKey(tree)) return tree
+  if (tree?.key === 'lifawaz-videovm-wrap') return tree
   try {
-    const detectedChannelId = extractChannelIdFromTreeOrFiber(tree)
     if (!getSettings(storage).showChatButton) return tree
     const Pressable = RN.Pressable || RN.TouchableOpacity
     const { View, Text } = RN
@@ -971,8 +955,11 @@ function wrapWithChatButton(tree: any, React: any, RN: any, storage: any) {
         hitSlop: { top: 8, bottom: 8, left: 6, right: 6 },
         accessibilityLabel: 'Send Video Voice Message',
         onPress: () => {
-          if (hasOpenVideoModal()) return
-          if (openChooserFn) openChooserFn(detectedChannelId || undefined)
+          if (isSending || hasOpenVideoModal()) return
+          const freshChannelId = getActiveChannelId()
+          const channelId = isSnowflake(freshChannelId) ? freshChannelId : lastValidChannelId
+          if (isSnowflake(channelId)) lastValidChannelId = channelId
+          if (openChooserFn) openChooserFn(isSnowflake(channelId) ? channelId : undefined)
           else showToast('WAIT', 'Open a chat channel first')
         },
         style: {
@@ -1094,9 +1081,11 @@ export default plugin({
       if (lookupIcon) VideoIconComp = lookupIcon('VideoIcon') || lookupIcon('FilmIcon') || lookupIcon('MicrophoneIcon')
     } catch {}
 
-    cleanup(getModules(withProps('getVoiceChannelId', 'getChannelId'), (m: any) => {
-      if (!selectedChannelStores.includes(m)) selectedChannelStores.push(m)
-    }))
+    const addSelectedChannelStore = (m: any) => {
+      if (m && !selectedChannelStores.includes(m)) selectedChannelStores.push(m)
+    }
+    cleanup(getModules(withProps('getVoiceChannelId', 'getChannelId'), addSelectedChannelStore))
+    cleanup(getModules(withProps('getChannelId', 'getLastSelectedChannelId'), addSelectedChannelStore))
     cleanup(getModules(withProps('getChannel', 'hasChannel'), (m: any) => { ChannelStore = m }, { max: 1 }))
     cleanup(getModules(withProps('getChannelId', 'getRTCConnectionId'), (m: any) => { RTCConnectionStore = m }, { max: 1 }))
     cleanup(getModules(withProps('can', 'computePermissions'), (m: any) => { PermissionStore = m }, { max: 1 }))
@@ -1117,6 +1106,7 @@ export default plugin({
         const cid = action?.channelId
         if (isSnowflake(cid)) {
           lastObservedStoreChannelId = cid
+          lastValidChannelId = cid
           lastSelectAt = Date.now()
         }
       }
@@ -1125,6 +1115,7 @@ export default plugin({
         const cid = action?.channelId
         if (isSnowflake(cid)) {
           lastFluxChannelId = cid
+          lastValidChannelId = cid
           lastFluxAt = Date.now()
         }
       }
@@ -1139,14 +1130,16 @@ export default plugin({
       try {
         m.subscribe('CHANNEL_SELECT', onChannelSelect)
         for (const event of fluxEvents) m.subscribe(event, onFluxChannel)
-        cleanup(() => {
+        const unsubscribe = () => {
           try { m.unsubscribe('CHANNEL_SELECT', onChannelSelect) } catch {}
           for (const event of fluxEvents) {
             try { m.unsubscribe(event, onFluxChannel) } catch {}
           }
           subscribedDispatchers.delete(m)
           if (FluxDispatcher === m) FluxDispatcher = null
-        })
+        }
+        patches.push(unsubscribe)
+        cleanup(unsubscribe)
       } catch {}
     }))
 
@@ -1194,6 +1187,7 @@ export default plugin({
     lastSelectAt = 0
     lastFluxChannelId = ''
     lastFluxAt = 0
+    lastValidChannelId = ''
     rightActionsHooked = false
     chooserModalOpen = false
     previewModalOpen = false
@@ -1204,7 +1198,7 @@ export default plugin({
     showErrorModalFn = null
     VideoIconComp = null
     openChooserFn = null
-    try { callNativeMethod('com.lifawaz.videovoicemessage.stopPreview', []) } catch {}
+    try { void callNativeMethod('com.lifawaz.videovoicemessage.stopPreview', []).catch(() => {}) } catch {}
     if (Array.isArray(builtInCommandsRef)) {
       for (const id of registeredCommandIds) {
         const idx = builtInCommandsRef.findIndex(c => c?.id === id)
