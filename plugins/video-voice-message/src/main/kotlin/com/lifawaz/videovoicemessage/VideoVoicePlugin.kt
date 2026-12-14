@@ -39,6 +39,9 @@ private var pendingSeekMs: Int = 0
 private val workerPool = Executors.newFixedThreadPool(2)
 private val jobSeq = AtomicLong(0L)
 private val jobs = ConcurrentHashMap<String, String>()
+private val cancelledJobs = ConcurrentHashMap.newKeySet<String>()
+
+private class CancelledException : RuntimeException("Cancelled")
 
 private fun releasePlayer() {
     synchronized(playerLock) {
@@ -61,7 +64,7 @@ val videoVoicePlugin = plugin {
             val args = rawArgs.asDelegate()
             val inputPath: String by args.string()
             val jobId = "conv_${jobSeq.incrementAndGet()}"
-            jobs[jobId] = JSONObject().put("status", "running").toString()
+            jobs[jobId] = JSONObject().put("status", "running").put("progress", 0).toString()
 
             val cacheDir = File(appInfo.dataDir, "cache")
             workerPool.execute {
@@ -72,16 +75,44 @@ val videoVoicePlugin = plugin {
                 val outFile = File(cacheDir, "videovm_${System.currentTimeMillis()}_${jobSeq.get()}.ogg")
                 try {
                     cacheDir.mkdirs()
-                    val result = convertMediaToOggOpus(inputPath, outFile, cacheDir)
+                    var lastReportedPct = -1
+                    val result = convertMediaToOggOpus(inputPath, outFile, cacheDir, jobId) { pct ->
+                        if (pct != lastReportedPct && !cancelledJobs.contains(jobId)) {
+                            lastReportedPct = pct
+                            jobs[jobId] = JSONObject()
+                                .put("status", "running")
+                                .put("progress", pct)
+                                .toString()
+                        }
+                    }
+                    if (cancelledJobs.remove(jobId)) {
+                        try { outFile.delete() } catch (_: Throwable) {}
+                        jobs[jobId] = JSONObject().apply {
+                            put("status", "cancelled")
+                            put("ok", false)
+                            put("error", "Cancelled")
+                        }.toString()
+                    } else {
+                        jobs[jobId] = JSONObject().apply {
+                            put("status", "done")
+                            put("ok", true)
+                            put("progress", 100)
+                            put("path", outFile.absolutePath)
+                            put("fileSize", outFile.length())
+                            put("durationSecs", result.durationSecs)
+                            put("waveform", result.waveformBase64)
+                        }.toString()
+                    }
+                } catch (_: CancelledException) {
+                    cancelledJobs.remove(jobId)
+                    try { outFile.delete() } catch (_: Throwable) {}
                     jobs[jobId] = JSONObject().apply {
-                        put("status", "done")
-                        put("ok", true)
-                        put("path", outFile.absolutePath)
-                        put("fileSize", outFile.length())
-                        put("durationSecs", result.durationSecs)
-                        put("waveform", result.waveformBase64)
+                        put("status", "cancelled")
+                        put("ok", false)
+                        put("error", "Cancelled")
                     }.toString()
                 } catch (e: Throwable) {
+                    cancelledJobs.remove(jobId)
                     try { outFile.delete() } catch (_: Throwable) {}
                     jobs[jobId] = JSONObject().apply {
                         put("status", "error")
@@ -103,12 +134,22 @@ val videoVoicePlugin = plugin {
             pollJob(jobId)
         }
 
+        registerNativeMethod("${manifest.id}.cancelConvertToOgg") { rawArgs ->
+            val args = rawArgs.asDelegate()
+            val jobId: String by args.string()
+            cancelledJobs.add(jobId)
+            JSONObject().apply {
+                put("ok", true)
+                put("jobId", jobId)
+            }.toString()
+        }
+
         registerNativeMethod("${manifest.id}.startUploadOgg") { rawArgs ->
             val args = rawArgs.asDelegate()
             val filePath: String by args.string()
             val uploadUrl: String by args.string()
             val jobId = "up_${jobSeq.incrementAndGet()}"
-            jobs[jobId] = JSONObject().put("status", "running").toString()
+            jobs[jobId] = JSONObject().put("status", "running").put("progress", 0).toString()
 
             workerPool.execute {
                 try {
@@ -120,14 +161,17 @@ val videoVoicePlugin = plugin {
                     if (!file.exists() || file.length() <= 0L) {
                         throw IllegalStateException("Converted OGG file is missing or empty")
                     }
+                    val totalBytes = file.length()
                     conn = (URL(uploadUrl).openConnection() as HttpURLConnection).apply {
                         requestMethod = "PUT"
                         doOutput = true
                         connectTimeout = 20_000
                         readTimeout = 120_000
                         setRequestProperty("Content-Type", "audio/ogg")
-                        setFixedLengthStreamingMode(file.length())
+                        setFixedLengthStreamingMode(totalBytes)
                     }
+                    var sentBytes = 0L
+                    var lastPct = -1
                     FileInputStream(file).use { fis ->
                         conn.outputStream.use { os ->
                             val buf = ByteArray(65536)
@@ -135,6 +179,15 @@ val videoVoicePlugin = plugin {
                                 val read = fis.read(buf)
                                 if (read <= 0) break
                                 os.write(buf, 0, read)
+                                sentBytes += read
+                                val pct = min(99, max(0, ((sentBytes * 100L) / max(1L, totalBytes)).toInt()))
+                                if (pct != lastPct) {
+                                    lastPct = pct
+                                    jobs[jobId] = JSONObject()
+                                        .put("status", "running")
+                                        .put("progress", pct)
+                                        .toString()
+                                }
                             }
                             os.flush()
                         }
@@ -147,6 +200,7 @@ val videoVoicePlugin = plugin {
                     jobs[jobId] = JSONObject().apply {
                         put("status", "done")
                         put("ok", true)
+                        put("progress", 100)
                         put("httpStatus", code)
                     }.toString()
                 } catch (e: Throwable) {
@@ -179,7 +233,7 @@ val videoVoicePlugin = plugin {
             val outFile = File(cacheDir, "videovm_${System.currentTimeMillis()}.ogg")
             try {
                 cacheDir.mkdirs()
-                val result = convertMediaToOggOpus(inputPath, outFile, cacheDir)
+                val result = convertMediaToOggOpus(inputPath, outFile, cacheDir, null) {}
                 JSONObject().apply {
                     put("ok", true)
                     put("path", outFile.absolutePath)
@@ -329,7 +383,7 @@ private data class ConvertResult(
     val waveformBase64: String
 )
 
-private fun resolveContentUriToTemp(uriStr: String, cacheDir: File): File {
+private fun resolveContentUriToTemp(uriStr: String, cacheDir: File, jobId: String?): File {
     val app = Class.forName("android.app.ActivityThread")
         .getMethod("currentApplication")
         .invoke(null) as? Application
@@ -338,13 +392,27 @@ private fun resolveContentUriToTemp(uriStr: String, cacheDir: File): File {
     val tempFile = File(cacheDir, "videovm_in_${System.currentTimeMillis()}.tmp")
     app.contentResolver.openInputStream(uri)?.use { input ->
         FileOutputStream(tempFile).use { output ->
-            input.copyTo(output, 65536)
+            val buf = ByteArray(65536)
+            while (true) {
+                if (jobId != null && cancelledJobs.contains(jobId)) {
+                    throw CancelledException()
+                }
+                val read = input.read(buf)
+                if (read <= 0) break
+                output.write(buf, 0, read)
+            }
         }
     } ?: throw IllegalStateException("Unable to read selected file")
     return tempFile
 }
 
-private fun convertMediaToOggOpus(inputUriOrPath: String, outFile: File, cacheDir: File): ConvertResult {
+private fun convertMediaToOggOpus(
+    inputUriOrPath: String,
+    outFile: File,
+    cacheDir: File,
+    jobId: String?,
+    onProgress: (Int) -> Unit
+): ConvertResult {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
         throw IllegalStateException("Android 10+ (API 29+) is required for native OGG/Opus muxing")
     }
@@ -352,7 +420,7 @@ private fun convertMediaToOggOpus(inputUriOrPath: String, outFile: File, cacheDi
     var tempInputFile: File? = null
     val cleanPath = when {
         inputUriOrPath.startsWith("content://") -> {
-            tempInputFile = resolveContentUriToTemp(inputUriOrPath, cacheDir)
+            tempInputFile = resolveContentUriToTemp(inputUriOrPath, cacheDir, jobId)
             tempInputFile.absolutePath
         }
         inputUriOrPath.startsWith("file://") -> {
@@ -431,6 +499,10 @@ private fun convertMediaToOggOpus(inputUriOrPath: String, outFile: File, cacheDi
         var outScratch = ByteArray(32768)
 
         while (!encoderDone) {
+            if (jobId != null && cancelledJobs.contains(jobId)) {
+                throw CancelledException()
+            }
+
             var madeProgress = false
 
             if (!extractorDone) {
@@ -501,7 +573,10 @@ private fun convertMediaToOggOpus(inputUriOrPath: String, outFile: File, cacheDi
                         }
 
                         if (outFrames > 0) {
-                            val bucket = min(63, max(0, ((decInfo.presentationTimeUs.toDouble() / estDurationUs.toDouble()) * 64.0).toInt()))
+                            val ratio = decInfo.presentationTimeUs.toDouble() / estDurationUs.toDouble()
+                            val pct = min(99, max(1, (ratio * 100.0).toInt()))
+                            onProgress(pct)
+                            val bucket = min(63, max(0, (ratio * 64.0).toInt()))
                             val step = max(1, outFrames / 48)
                             var sumAbs = 0L
                             var sampled = 0
@@ -521,6 +596,9 @@ private fun convertMediaToOggOpus(inputUriOrPath: String, outFile: File, cacheDi
 
                         var offset = 0
                         while (offset < resampledBytesLen) {
+                            if (jobId != null && cancelledJobs.contains(jobId)) {
+                                throw CancelledException()
+                            }
                             val encInIdx = encoder.dequeueInputBuffer(0L)
                             if (encInIdx >= 0) {
                                 val encInBuf = encoder.getInputBuffer(encInIdx)!!
@@ -545,6 +623,9 @@ private fun convertMediaToOggOpus(inputUriOrPath: String, outFile: File, cacheDi
                     if (isEos) {
                         decoderDone = true
                         while (true) {
+                            if (jobId != null && cancelledJobs.contains(jobId)) {
+                                throw CancelledException()
+                            }
                             val encInIdx = encoder.dequeueInputBuffer(0L)
                             if (encInIdx >= 0) {
                                 val ptsUs = (totalSamplesOut * 1_000_000L) / targetSampleRate
