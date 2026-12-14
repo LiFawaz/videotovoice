@@ -29,7 +29,10 @@ let VideoIconComp: any = null
 let activeStorage: any = null
 let builtInCommandsRef: any[] | null = null
 let registeredCommandIds: string[] = []
-let lastRightActionsMs = 0
+let rightActionsHooked = false
+let chooserModalOpen = false
+let previewModalOpen = false
+let errorModalOpen = false
 let isBusy = false
 let openChooserFn: ((channelId?: string) => void) | null = null
 let lastFluxChannelId = ''
@@ -350,6 +353,19 @@ function VoiceVmOverlay() {
   const [waveformWidth, setWaveformWidth] = React.useState(160)
   const [errorMsg, setErrorMsg] = React.useState('')
 
+  const setChooserOpen = (visible: boolean) => {
+    chooserModalOpen = visible
+    setChooserVisible(visible)
+  }
+  const setPreviewOpen = (data: PreviewData | null) => {
+    previewModalOpen = !!data
+    setPreviewData(data)
+  }
+  const setErrorOpen = (msg: string) => {
+    errorModalOpen = !!msg
+    setErrorMsg(msg)
+  }
+
   const pausedPosMsRef = React.useRef(0)
   const wasPlayingRef = React.useRef(false)
   const pollRef = React.useRef(null as any)
@@ -362,8 +378,12 @@ function VoiceVmOverlay() {
   }
 
   React.useEffect(() => {
-    showErrorModalFn = (msg: string) => setErrorMsg(String(msg || ''))
+    showErrorModalFn = (msg: string) => {
+      if (chooserModalOpen || previewModalOpen || errorModalOpen) return
+      setErrorOpen(String(msg || ''))
+    }
     openChooserFn = (explicitChannelId?: string | null) => {
+      if (chooserModalOpen || previewModalOpen || errorModalOpen) return
       const chId = /^\d{17,21}$/.test(String(explicitChannelId || ''))
         ? String(explicitChannelId)
         : getActiveChannelId()
@@ -377,7 +397,7 @@ function VoiceVmOverlay() {
         return
       }
       setTargetChannelId(chId)
-      setChooserVisible(true)
+      setChooserOpen(true)
     }
     return () => {
       openChooserFn = null
@@ -417,8 +437,8 @@ function VoiceVmOverlay() {
     pausedPosMsRef.current = 0
     setIsPlaying(false)
     setCurrentPosMs(0)
-    setPreviewData(null)
-    setChooserVisible(false)
+    setPreviewOpen(null)
+    setChooserOpen(false)
     try {
       await callNativeMethod('com.lifawaz.videovoicemessage.stopPreview', [])
     } catch {}
@@ -450,7 +470,7 @@ function VoiceVmOverlay() {
         wasPlayingRef.current = false
         setCurrentPosMs(0)
         setIsPlaying(false)
-        setPreviewData(nextPreview)
+        setPreviewOpen(nextPreview)
       }
     } catch (err: any) {
       if (isPermissionError(err)) {
@@ -465,7 +485,7 @@ function VoiceVmOverlay() {
 
   const pickVideo = async () => {
     const chId = targetChannelId || getActiveChannelId()
-    setChooserVisible(false)
+    setChooserOpen(false)
     const picker = getVideoPicker()
     if (!picker?.openPicker) {
       showToast('NOPICKER', 'Video picker not available')
@@ -485,7 +505,7 @@ function VoiceVmOverlay() {
 
   const pickAudio = async () => {
     const chId = targetChannelId || getActiveChannelId()
-    setChooserVisible(false)
+    setChooserOpen(false)
     const docPicker = getDocPicker()
     if (!docPicker) {
       showToast('NODOC', 'File picker not available')
@@ -581,11 +601,11 @@ function VoiceVmOverlay() {
     { style: { width: 0, height: 0 } },
     React.createElement(
       Modal,
-      { visible: !!errorMsg, transparent: true, animationType: 'fade', onRequestClose: () => setErrorMsg('') },
+      { visible: !!errorMsg, transparent: true, animationType: 'fade', onRequestClose: () => setErrorOpen('') },
       React.createElement(
         Pressable,
         {
-          onPress: () => setErrorMsg(''),
+          onPress: () => setErrorOpen(''),
           style: {
             flex: 1,
             backgroundColor: 'rgba(0, 0, 0, 0.58)',
@@ -613,7 +633,7 @@ function VoiceVmOverlay() {
           React.createElement(
             Pressable,
             {
-              onPress: () => setErrorMsg(''),
+              onPress: () => setErrorOpen(''),
               style: { height: 40, borderRadius: 12, backgroundColor: '#5865F2', alignItems: 'center', justifyContent: 'center' },
             },
             React.createElement(Text, { style: { color: '#ffffff', fontSize: 14, fontWeight: '700' } }, 'OK'),
@@ -623,11 +643,11 @@ function VoiceVmOverlay() {
     ),
     React.createElement(
       Modal,
-      { visible: chooserVisible, transparent: true, animationType: 'fade', onRequestClose: () => setChooserVisible(false) },
+      { visible: chooserVisible, transparent: true, animationType: 'fade', onRequestClose: () => setChooserOpen(false) },
       React.createElement(
         Pressable,
         {
-          onPress: () => setChooserVisible(false),
+          onPress: () => setChooserOpen(false),
           style: {
             flex: 1,
             backgroundColor: 'rgba(0, 0, 0, 0.58)',
@@ -712,7 +732,7 @@ function VoiceVmOverlay() {
           ),
           React.createElement(
             Pressable,
-            { onPress: () => setChooserVisible(false), style: { paddingVertical: 6, alignItems: 'center' } },
+            { onPress: () => setChooserOpen(false), style: { paddingVertical: 6, alignItems: 'center' } },
             React.createElement(Text, { style: { color: '#949ba4', fontSize: 13, fontWeight: '600' } }, 'Cancel'),
           ),
         ),
@@ -885,7 +905,20 @@ function extractChannelIdFromTreeOrFiber(node: any): string {
   return ''
 }
 
+function hasVideoButtonKey(node: any, depth = 0): boolean {
+  if (!node || typeof node !== 'object' || depth > 12) return false
+  if (node.key === 'lifawaz-videovm-btn') return true
+  const children = node.props?.children
+  if (Array.isArray(children)) return children.some(child => hasVideoButtonKey(child, depth + 1))
+  return children ? hasVideoButtonKey(children, depth + 1) : false
+}
+
+function hasOpenVideoModal(): boolean {
+  return chooserModalOpen || previewModalOpen || errorModalOpen
+}
+
 function wrapWithChatButton(tree: any, React: any, RN: any, storage: any) {
+  if (tree?.key === 'lifawaz-videovm-wrap' || hasVideoButtonKey(tree)) return tree
   try {
     const detectedChannelId = extractChannelIdFromTreeOrFiber(tree)
     if (detectedChannelId) renderedChannelId = detectedChannelId
@@ -909,6 +942,7 @@ function wrapWithChatButton(tree: any, React: any, RN: any, storage: any) {
         hitSlop: { top: 8, bottom: 8, left: 6, right: 6 },
         accessibilityLabel: 'Send Video Voice Message',
         onPress: () => {
+          if (hasOpenVideoModal()) return
           if (openChooserFn) openChooserFn(detectedChannelId || undefined)
           else showToast('WAIT', 'Open a chat channel first')
         },
@@ -1082,15 +1116,15 @@ export default plugin({
       )
       cleanup(getModules(withMemo('ChatInputRightActions'), (mod: any) => {
         if (!mod?.type) return
+        rightActionsHooked = true
         cleanup(after(mod, 'type', (tree: any) => {
-          lastRightActionsMs = Date.now()
           return wrapWithChatButton(tree, React, RN, jsonStorage)
         }))
       }, { max: 1 }))
       cleanup(getModules(withMemo('ChatInputSendButton'), (mod: any) => {
         if (!mod?.type) return
         cleanup(after(mod, 'type', (tree: any) => {
-          if (Date.now() - lastRightActionsMs < 250) return tree
+          if (rightActionsHooked) return tree
           return wrapWithChatButton(tree, React, RN, jsonStorage)
         }))
       }, { max: 1 }))
@@ -1110,7 +1144,6 @@ export default plugin({
   },
   stop() {
     activeStorage = null
-    lastRightActionsMs = 0
     renderedChannelId = ''
     for (const unpatch of patches.splice(0)) {
       try { unpatch() } catch {}
