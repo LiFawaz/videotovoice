@@ -137,21 +137,24 @@ function openPreviewModal(fileInfo: any) {
   host.openPreview(fileInfo);
 }
 
-function checkVoiceMessagePermission(channelId: string): string | null {
-  const ch = ChannelStore?.getChannel?.(channelId)
-  if (ch?.guild_id && PermissionStore?.can) {
-    const sendMessages = DiscordPermissions?.SEND_MESSAGES ?? (BigInt(1) << BigInt(11))
-    const attachFiles = DiscordPermissions?.ATTACH_FILES ?? (BigInt(1) << BigInt(15))
-    const sendVoiceMessages = DiscordPermissions?.SEND_VOICE_MESSAGES ?? (BigInt(1) << BigInt(46))
-    if (
-      !PermissionStore.can(sendMessages, ch) ||
-      !PermissionStore.can(attachFiles, ch) ||
-      !PermissionStore.can(sendVoiceMessages, ch)
-    ) {
-      return "You don't have permission to send voice messages in this channel."
-    }
+function canSendVoiceInChannel(channelId: string): boolean {
+  if (!ChannelStore || typeof ChannelStore.getChannel !== 'function') return true;
+  if (!PermissionStore || typeof PermissionStore.can !== 'function') return true;
+
+  try {
+    const channel = ChannelStore.getChannel(channelId);
+    if (!channel) return false;
+    if (!channel.guild_id) return true; // DMs and Group DMs
+
+    const SEND_MESSAGES = 1n << 11n;
+    const SEND_VOICE_MESSAGES = 1n << 46n;
+    return Boolean(
+      PermissionStore.can(SEND_MESSAGES, channel) &&
+      PermissionStore.can(SEND_VOICE_MESSAGES, channel)
+    );
+  } catch {
+    return false;
   }
-  return null
 }
 
 function isPermissionError(err: any): boolean {
@@ -461,9 +464,8 @@ function VoiceVmOverlay() {
           showToast('NOCHANNEL', getNoChannelMessage());
           return;
         }
-        const permErr = checkVoiceMessagePermission(chId);
-        if (permErr) {
-          host.openError(permErr);
+        if (!canSendVoiceInChannel(chId)) {
+          host.openError("You don't have permission to send voice messages in this channel.");
           return;
         }
         if (isSending) {
@@ -675,9 +677,8 @@ function VoiceVmOverlay() {
         return
       }
       snap.channelId = chId
-      const permErr = checkVoiceMessagePermission(chId)
-      if (permErr) {
-        openErrorModal(permErr)
+      if (!canSendVoiceInChannel(chId)) {
+        openErrorModal("You don't have permission to send voice messages in this channel.")
         return
       }
       await resetAll()
