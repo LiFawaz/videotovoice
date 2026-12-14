@@ -36,11 +36,10 @@ let previewModalOpen = false
 let errorModalOpen = false
 let isBusy = false
 let openChooserFn: ((channelId?: string) => void) | null = null
+let lastObservedStoreChannelId = ''
+let lastSelectAt = 0
 let lastFluxChannelId = ''
-let lastMemoChatChannelId: string | null = null
-let lastMemoChatSource: string = 'none'
-let lastFluxActionType: string = 'none'
-let renderedChannelId = ''
+let lastFluxAt = 0
 const patches: Array<() => void> = []
 let showErrorModalFn: ((msg: string) => void) | null = null
 
@@ -59,15 +58,30 @@ function getSettings(storage: any) {
   return Object.assign({}, DefaultSettings, storage?.cache || {})
 }
 
+function isSnowflake(value: any): value is string {
+  return typeof value === 'string' && /^\d{17,21}$/.test(value)
+}
+
 function getActiveChannelId(): string {
-  const store = SelectedChannelStore || valenced.discord?.stores?.SelectedChannelStore
+  const storeCid = SelectedChannelStore?.getChannelId?.()
+  if (isSnowflake(storeCid) && storeCid !== lastObservedStoreChannelId) {
+    lastObservedStoreChannelId = storeCid
+    lastSelectAt = Date.now()
+  }
+  if (
+    isSnowflake(lastFluxChannelId) &&
+    lastFluxAt > lastSelectAt &&
+    Date.now() - lastFluxAt < 120000
+  ) {
+    return lastFluxChannelId
+  }
   const candidates = [
-    store?.getChannelId?.(),
+    storeCid,
     lastFluxChannelId,
-    store?.getVoiceChannelId?.(),
-    store?.getLastSelectedChannelId?.(),
+    SelectedChannelStore?.getVoiceChannelId?.(),
+    SelectedChannelStore?.getLastSelectedChannelId?.(),
   ]
-  return candidates.map(value => String(value || '').trim()).find(value => /^\d{17,21}$/.test(value)) || ''
+  return candidates.find(isSnowflake) || ''
 }
 
 function checkVoiceMessagePermission(channelId: string): string | null {
@@ -928,7 +942,6 @@ function wrapWithChatButton(tree: any, React: any, RN: any, storage: any) {
   if (tree?.key === 'lifawaz-videovm-wrap' || hasVideoButtonKey(tree)) return tree
   try {
     const detectedChannelId = extractChannelIdFromTreeOrFiber(tree)
-    if (detectedChannelId) renderedChannelId = detectedChannelId
     if (!getSettings(storage).showChatButton) return tree
     const Pressable = RN.Pressable || RN.TouchableOpacity
     const { View, Text } = RN
@@ -950,22 +963,6 @@ function wrapWithChatButton(tree: any, React: any, RN: any, storage: any) {
         accessibilityLabel: 'Send Video Voice Message',
         onPress: () => {
           if (hasOpenVideoModal()) return
-          try {
-            const RN = valenced.react?.ReactNative
-            const info = [
-              `memoChat: ${lastMemoChatChannelId} (${lastMemoChatSource})`,
-              `getChannelId: ${SelectedChannelStore?.getChannelId?.()}`,
-              `getVoiceChannelId: ${SelectedChannelStore?.getVoiceChannelId?.()}`,
-              `lastFlux: ${lastFluxChannelId} (${lastFluxActionType})`,
-            ].join('\\n')
-            if (RN?.Alert?.alert) {
-              RN.Alert.alert('VC Debug', info, [
-                { text: 'Continue', onPress: () => openChooserFn?.(detectedChannelId || undefined) },
-                { text: 'Cancel', style: 'cancel' },
-              ])
-              return
-            }
-          } catch {}
           if (openChooserFn) openChooserFn(detectedChannelId || undefined)
           else showToast('WAIT', 'Open a chat channel first')
         },
@@ -1107,27 +1104,33 @@ export default plugin({
       if (typeof m?.subscribe !== 'function' || typeof m?.dispatch !== 'function') return
       if (typeof m?.register === 'function' || !FluxDispatcher) {
         FluxDispatcher = m
-        const onCh = (action: any) => {
-          const channelId = String(action?.channelId || '')
-          if (/^\d{17,21}$/.test(channelId)) {
-            lastFluxChannelId = channelId
-            lastFluxActionType = String(action?.type || 'none')
+        const onChannelSelect = (action: any) => {
+          const cid = action?.channelId
+          if (isSnowflake(cid)) {
+            lastObservedStoreChannelId = cid
+            lastSelectAt = Date.now()
           }
         }
-        const onChannelSelect = (action: any) => {
-          renderedChannelId = ''
-          onCh(action)
+        const onFluxChannel = (action: any) => {
+          if (action?.type === 'LOAD_MESSAGES_SUCCESS' && (action?.isBefore || action?.isAfter)) return
+          const cid = action?.channelId
+          if (isSnowflake(cid)) {
+            lastFluxChannelId = cid
+            lastFluxAt = Date.now()
+          }
         }
         try {
           FluxDispatcher.subscribe('CHANNEL_SELECT', onChannelSelect)
-          FluxDispatcher.subscribe('VOICE_CHANNEL_SELECT', onCh)
-          FluxDispatcher.subscribe('LOAD_MESSAGES_SUCCESS', onCh)
-          FluxDispatcher.subscribe('ACK_MESSAGES', onCh)
+          FluxDispatcher.subscribe('VOICE_CHANNEL_SELECT', onFluxChannel)
+          FluxDispatcher.subscribe('LOAD_MESSAGES_SUCCESS', onFluxChannel)
+          FluxDispatcher.subscribe('CHANNEL_PRELOAD', onFluxChannel)
+          FluxDispatcher.subscribe('ACK_MESSAGES', onFluxChannel)
           cleanup(() => {
             try { FluxDispatcher?.unsubscribe('CHANNEL_SELECT', onChannelSelect) } catch {}
-            try { FluxDispatcher?.unsubscribe('VOICE_CHANNEL_SELECT', onCh) } catch {}
-            try { FluxDispatcher?.unsubscribe('LOAD_MESSAGES_SUCCESS', onCh) } catch {}
-            try { FluxDispatcher?.unsubscribe('ACK_MESSAGES', onCh) } catch {}
+            try { FluxDispatcher?.unsubscribe('VOICE_CHANNEL_SELECT', onFluxChannel) } catch {}
+            try { FluxDispatcher?.unsubscribe('LOAD_MESSAGES_SUCCESS', onFluxChannel) } catch {}
+            try { FluxDispatcher?.unsubscribe('CHANNEL_PRELOAD', onFluxChannel) } catch {}
+            try { FluxDispatcher?.unsubscribe('ACK_MESSAGES', onFluxChannel) } catch {}
           })
         } catch {}
       }
@@ -1148,28 +1151,6 @@ export default plugin({
           return wrapWithChatButton(tree, React, RN, jsonStorage)
         }))
       }, { max: 1 }))
-      for (const name of ['StandaloneChannelScreen', 'ChatView', 'Messages', 'Chat', 'ChatInput', 'VoiceChannelChat']) {
-        cleanup(getModules(withMemo(name), (mod: any) => {
-          if (typeof mod?.type !== 'function') return
-          cleanup(after(mod, 'type', (tree: any) => {
-            try {
-              const childNodes = Array.isArray(tree?.props?.children)
-                ? tree.props.children.slice(0, 2)
-                : tree?.props?.children ? [tree.props.children] : []
-              const candidates = [tree?.props, ...childNodes.map((child: any) => child?.props || child)]
-              for (const p of candidates) {
-                const cid = p?.channelId ?? p?.channel?.id ?? p?.threadId ?? p?.selectedChannelId
-                if (typeof cid === 'string' && /^\\d{17,21}$/.test(cid)) {
-                  lastMemoChatChannelId = cid
-                  lastMemoChatSource = name
-                  break
-                }
-              }
-            } catch {}
-            return tree
-          }))
-        }))
-      }
       cleanup(getModules(withMemo('ChatInputSendButton'), (mod: any) => {
         if (!mod?.type) return
         cleanup(after(mod, 'type', (tree: any) => {
@@ -1197,7 +1178,6 @@ export default plugin({
     chooserModalOpen = false
     previewModalOpen = false
     errorModalOpen = false
-    renderedChannelId = ''
     for (const unpatch of patches.splice(0)) {
       try { unpatch() } catch {}
     }
