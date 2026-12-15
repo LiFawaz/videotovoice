@@ -1284,17 +1284,11 @@ function hasOpenVideoModal(): boolean {
   return chooserModalOpen || convertingModalOpen || previewModalOpen || errorModalOpen
 }
 
-function ChatBarButtonOnly(props: { storage: any }) {
-  const React = valenced.react.React
-  const RN = valenced.react.ReactNative
+function buildChatButtonElement(React: any, RN: any, storage: any) {
+  if (!getSettings(storage).showChatButton) return null
   const Pressable = RN.Pressable || RN.TouchableOpacity
   const { Text } = RN
-  const storage = props?.storage || activeStorage
-  const liveState = typeof storage?.use === 'function'
-    ? Object.assign({}, DefaultSettings, storage.use(), runtimeSettingsOverride)
-    : getSettings(storage)
-
-  if (liveState.showChatButton === false || !Pressable || !Text) return null
+  if (!Pressable || !Text) return null
 
   const iconEl = VideoIconComp
     ? React.createElement(VideoIconComp, {
@@ -1327,17 +1321,37 @@ function ChatBarButtonOnly(props: { storage: any }) {
   )
 }
 
-function wrapWithChatButton(tree: any, React: any, RN: any, storage: any) {
-  if (tree?.key === 'lifawaz-videovm-wrap') return tree
-  try {
-    const { View } = RN
-    if (!View) return tree
+function hasButtonInChildren(children: any): boolean {
+  if (!children) return false
+  if (Array.isArray(children)) {
+    return children.some((c: any) => c?.key === 'lifawaz-videovm-btn' || hasButtonInChildren(c?.props?.children))
+  }
+  return children?.key === 'lifawaz-videovm-btn'
+}
 
+function wrapWithChatButton(tree: any, React: any, RN: any, storage: any, includeOverlayFallback: boolean) {
+  try {
+    const btn = buildChatButtonElement(React, RN, storage)
+    if (!btn && !includeOverlayFallback) return tree
+
+    if (tree && typeof tree === 'object' && tree.props && 'children' in tree.props) {
+      if (hasButtonInChildren(tree.props.children)) return tree
+      const existing = Array.isArray(tree.props.children)
+        ? tree.props.children
+        : (tree.props.children != null ? [tree.props.children] : [])
+      if (btn) {
+        return React.cloneElement(tree, undefined, btn, ...existing)
+      }
+      return tree
+    }
+
+    if (tree?.key === 'lifawaz-videovm-wrap') return tree
+    const { View } = RN
+    if (!View || !btn) return tree
     return React.createElement(
       View,
       { key: 'lifawaz-videovm-wrap', style: { flexDirection: 'row', alignItems: 'center' } },
-      React.createElement(VoiceVmOverlay, { key: 'lifawaz-videovm-overlay' }),
-      React.createElement(ChatBarButtonOnly, { key: 'lifawaz-videovm-btn-slot', storage }),
+      btn,
       tree || null,
     )
   } catch {}
@@ -1673,18 +1687,37 @@ export default plugin({
         (args: any[], _id: any, exports: any) => !!(exports?.type?.displayName === args[0]),
         (args: any[]) => `memo(${args[0]})`,
       )
+      let overlayHooked = false
+      const attachOverlay = (mod: any) => {
+        if (!mod?.type || overlayHooked) return
+        overlayHooked = true
+        cleanup(after(mod, 'type', (tree: any) => {
+          if (!tree) return tree
+          return React.createElement(
+            React.Fragment,
+            null,
+            tree,
+            React.createElement(VoiceVmOverlay, { key: 'lifawaz-videovm-overlay' }),
+          )
+        }))
+      }
+      cleanup(getModules(withMemo('ChatView'), attachOverlay, { max: 1 }))
+      cleanup(getModules(withMemo('Chat'), attachOverlay, { max: 1 }))
+      cleanup(getModules(withMemo('Messages'), attachOverlay, { max: 1 }))
+      cleanup(getModules(withMemo('ChatInput'), attachOverlay, { max: 1 }))
+
       cleanup(getModules(withMemo('ChatInputRightActions'), (mod: any) => {
         if (!mod?.type) return
         rightActionsHooked = true
         cleanup(after(mod, 'type', (tree: any) => {
-          return wrapWithChatButton(tree, React, RN, jsonStorage)
+          return wrapWithChatButton(tree, React, RN, jsonStorage, false)
         }))
       }, { max: 1 }))
       cleanup(getModules(withMemo('ChatInputSendButton'), (mod: any) => {
         if (!mod?.type) return
         cleanup(after(mod, 'type', (tree: any) => {
           if (rightActionsHooked) return tree
-          return wrapWithChatButton(tree, React, RN, jsonStorage)
+          return wrapWithChatButton(tree, React, RN, jsonStorage, false)
         }))
       }, { max: 1 }))
     }
