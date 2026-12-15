@@ -55,6 +55,8 @@ let lastObservedStoreChannelId: string | null = null
 let lastSelectAt = 0
 let lastFluxChannelId: string | null = null
 let lastFluxAt = 0
+let lastRenderedChannelId: string | null = null
+let lastRenderedAt = 0
 let lastValidChannelId: string | null = null
 const subscribedDispatchers = new Set<any>()
 type ModalHostApi = {
@@ -123,16 +125,76 @@ function isVoiceOrStageChannel(channelId: string): boolean {
   return false
 }
 
+function pickSnowflakeFromObj(obj: any): string | null {
+  if (!obj || typeof obj !== 'object') return null
+  try {
+    const candidates = [
+      obj.channelId,
+      obj.channel_id,
+      obj.channel?.id,
+      obj.route?.params?.channelId,
+      obj.route?.params?.channel?.id,
+    ]
+    for (const c of candidates) {
+      if (isSnowflake(c)) return c
+    }
+  } catch {}
+  return null
+}
+
+function extractChannelIdFromTree(node: any, depth = 0, seen?: Set<any>, budget = { left: 30 }): string | null {
+  if (!node || typeof node !== 'object' || depth > 4 || budget.left <= 0) return null
+  const visited = seen || new Set<any>()
+  if (visited.has(node)) return null
+  visited.add(node)
+  budget.left--
+  try {
+    const direct = pickSnowflakeFromObj(node.props) || pickSnowflakeFromObj(node)
+    if (direct) return direct
+    const children = node.props?.children
+    if (Array.isArray(children)) {
+      for (const child of children) {
+        if (budget.left <= 0) break
+        const found = extractChannelIdFromTree(child, depth + 1, visited, budget)
+        if (found) return found
+      }
+    } else if (children && typeof children === 'object') {
+      return extractChannelIdFromTree(children, depth + 1, visited, budget)
+    }
+  } catch {}
+  return null
+}
+
+function recordRenderedChannel(tree: any, extraArgs: any[]): string | null {
+  let cid: string | null = null
+  try {
+    for (const a of extraArgs) {
+      const candidate = Array.isArray(a) ? a[0] : a
+      cid = pickSnowflakeFromObj(candidate)
+      if (cid) break
+    }
+    if (!cid) cid = extractChannelIdFromTree(tree)
+    if (isSnowflake(cid)) {
+      lastRenderedChannelId = cid
+      lastRenderedAt = Date.now()
+      lastValidChannelId = cid
+    }
+  } catch {}
+  return cid
+}
+
 function getActiveChannelId(): string | null {
   const storeCid = readStoreChannelId()
   if (isSnowflake(storeCid) && storeCid !== lastObservedStoreChannelId) {
     lastObservedStoreChannelId = storeCid
     lastSelectAt = Date.now()
     lastValidChannelId = storeCid
-    if (!isVoiceOrStageChannel(storeCid)) {
-      lastFluxChannelId = null
-      lastFluxAt = 0
-    }
+  }
+  if (
+    isSnowflake(lastRenderedChannelId) &&
+    (lastRenderedAt > lastSelectAt || (isVoiceOrStageChannel(lastRenderedChannelId) && lastRenderedAt >= lastSelectAt))
+  ) {
+    return lastRenderedChannelId
   }
   if (
     isSnowflake(lastFluxChannelId) &&
@@ -142,6 +204,7 @@ function getActiveChannelId(): string | null {
     return lastFluxChannelId
   }
   if (isSnowflake(storeCid)) return storeCid
+  if (isSnowflake(lastRenderedChannelId)) return lastRenderedChannelId
   if (isSnowflake(lastFluxChannelId)) return lastFluxChannelId
   if (isSnowflake(lastObservedStoreChannelId)) return lastObservedStoreChannelId
   return isSnowflake(lastValidChannelId) ? lastValidChannelId : null
@@ -547,9 +610,9 @@ function VoiceVmOverlay() {
       openChooser: (cid: string | null) => {
         if (isSending || chooserModalOpen || convertingModalOpen || previewModalOpen || errorModalOpen) return
         const activeChannelId = getActiveChannelId()
-        const chId = isSnowflake(activeChannelId)
-          ? activeChannelId
-          : (isSnowflake(cid) ? cid : '')
+        const chId = isSnowflake(cid)
+          ? cid
+          : (isSnowflake(activeChannelId) ? activeChannelId : '')
         if (isSnowflake(chId)) lastValidChannelId = chId
         if (!isSnowflake(chId)) {
           showToast('NOCHANNEL', getNoChannelMessage())
@@ -759,7 +822,7 @@ function VoiceVmOverlay() {
   }
 
   const pickVideo = async () => {
-    const chId = getActiveChannelId()
+    const chId = isSnowflake(targetChannelId) ? targetChannelId : getActiveChannelId()
     if (!isSnowflake(chId)) {
       showToast('NOCHANNEL', getNoChannelMessage())
       setChooserOpen(false)
@@ -787,7 +850,7 @@ function VoiceVmOverlay() {
   }
 
   const pickAudio = async () => {
-    const chId = getActiveChannelId()
+    const chId = isSnowflake(targetChannelId) ? targetChannelId : getActiveChannelId()
     if (!isSnowflake(chId)) {
       showToast('NOCHANNEL', getNoChannelMessage())
       setChooserOpen(false)
@@ -855,8 +918,7 @@ function VoiceVmOverlay() {
     const snap = previewData
     isSending = true
     try {
-      const freshChannelId = getActiveChannelId()
-      const chId = isSnowflake(freshChannelId) ? freshChannelId : snap.channelId
+      const chId = isSnowflake(snap.channelId) ? snap.channelId : getActiveChannelId()
       if (!isSnowflake(chId)) {
         showToast('NOCHANNEL', getNoChannelMessage())
         return
@@ -963,7 +1025,7 @@ function VoiceVmOverlay() {
               padding: 16,
               backgroundColor: 'rgba(15, 17, 23, 0.95)',
               borderWidth: 1,
-              borderColor: 'rgba(255, 255, 255, 0.12)',
+              borderColor: 'rgba(255, 255, 255, 0.14)',
             },
           },
           React.createElement(
@@ -1288,12 +1350,13 @@ function hasOpenVideoModal(): boolean {
   return chooserModalOpen || convertingModalOpen || previewModalOpen || errorModalOpen
 }
 
-function VideoVoiceChatButton(props: { storage: any }) {
+function VideoVoiceChatButton(props: { storage: any; channelId?: string | null }) {
   const React = valenced.react.React
   const RN = valenced.react.ReactNative
   const Pressable = RN.Pressable || RN.TouchableOpacity
   const { Text } = RN
   const storage = props?.storage || activeStorage
+  const directCid = isSnowflake(props?.channelId) ? props.channelId : null
 
   if (!getSettings(storage).showChatButton || !Pressable || !Text) return null
 
@@ -1319,8 +1382,8 @@ function VideoVoiceChatButton(props: { storage: any }) {
         pendingOpenTimer = setTimeout(() => {
           pendingOpenTimer = null
           if (isSending || hasOpenVideoModal()) return
-          openChooser(getActiveChannelId())
-        }, 380)
+          openChooser(directCid || getActiveChannelId())
+        }, 260)
       },
       style: {
         width: 34,
@@ -1336,9 +1399,9 @@ function VideoVoiceChatButton(props: { storage: any }) {
 }
 ;(VideoVoiceChatButton as any).displayName = 'SendVideoVoiceMessageButton'
 
-function buildChatButtonElement(React: any, _RN: any, storage: any) {
+function buildChatButtonElement(React: any, _RN: any, storage: any, channelId?: string | null) {
   if (!getSettings(storage).showChatButton) return null
-  return React.createElement(VideoVoiceChatButton, { key: 'lifawaz-videovm-btn', storage })
+  return React.createElement(VideoVoiceChatButton, { key: 'lifawaz-videovm-btn', storage, channelId: channelId || null })
 }
 
 function hasButtonInChildren(children: any): boolean {
@@ -1349,9 +1412,9 @@ function hasButtonInChildren(children: any): boolean {
   return children?.key === 'lifawaz-videovm-btn'
 }
 
-function wrapWithChatButton(tree: any, React: any, RN: any, storage: any, includeOverlayFallback: boolean) {
+function wrapWithChatButton(tree: any, React: any, RN: any, storage: any, includeOverlayFallback: boolean, channelId?: string | null) {
   try {
-    const btn = buildChatButtonElement(React, RN, storage)
+    const btn = buildChatButtonElement(React, RN, storage, channelId)
     if (!btn && !includeOverlayFallback) return tree
 
     if (tree && typeof tree === 'object' && tree.props && 'children' in tree.props) {
@@ -1398,7 +1461,7 @@ function createBuiltInCommand(jsonStorage: any) {
         showToast('CMDOFF', '/videovoicemessage is disabled in settings')
         return
       }
-      const freshChannelId = getActiveChannelId()
+      const freshChannelId = isSnowflake(ctx?.channel?.id) ? ctx.channel.id : getActiveChannelId()
       if (!isSnowflake(freshChannelId)) {
         showToast('NOCHANNEL', getNoChannelMessage())
         return
@@ -1717,12 +1780,14 @@ export default plugin({
       )
       let overlayHooked = false
       const attachOverlay = (mod: any) => {
-        if (!mod || overlayHooked) return
+        if (!mod) return
         const targetKey = typeof mod?.type === 'function' ? 'type' : (typeof mod?.default === 'function' ? 'default' : null)
         if (!targetKey) return
+        const shouldMountOverlay = !overlayHooked
         overlayHooked = true
-        cleanup(after(mod, targetKey, (tree: any) => {
-          if (!tree) return tree
+        cleanup(after(mod, targetKey, (tree: any, ...args: any[]) => {
+          recordRenderedChannel(tree, args)
+          if (!shouldMountOverlay || !tree) return tree
           return React.createElement(
             React.Fragment,
             null,
@@ -1739,15 +1804,17 @@ export default plugin({
       cleanup(getModules(withMemo('ChatInputRightActions'), (mod: any) => {
         if (!mod?.type) return
         rightActionsHooked = true
-        cleanup(after(mod, 'type', (tree: any) => {
-          return wrapWithChatButton(tree, React, RN, jsonStorage, false)
+        cleanup(after(mod, 'type', (tree: any, ...args: any[]) => {
+          const cid = recordRenderedChannel(tree, args)
+          return wrapWithChatButton(tree, React, RN, jsonStorage, false, cid)
         }))
       }, { max: 1 }))
       cleanup(getModules(withMemo('ChatInputSendButton'), (mod: any) => {
         if (!mod?.type) return
-        cleanup(after(mod, 'type', (tree: any) => {
+        cleanup(after(mod, 'type', (tree: any, ...args: any[]) => {
+          const cid = recordRenderedChannel(tree, args)
           if (rightActionsHooked) return tree
-          return wrapWithChatButton(tree, React, RN, jsonStorage, false)
+          return wrapWithChatButton(tree, React, RN, jsonStorage, false, cid)
         }))
       }, { max: 1 }))
     }
@@ -1777,6 +1844,8 @@ export default plugin({
     lastSelectAt = 0
     lastFluxChannelId = null
     lastFluxAt = 0
+    lastRenderedChannelId = null
+    lastRenderedAt = 0
     lastValidChannelId = null
     rightActionsHooked = false
     chooserModalOpen = false
