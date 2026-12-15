@@ -51,6 +51,7 @@ let convertingModalOpen = false
 let previewModalOpen = false
 let errorModalOpen = false
 let isSending = false
+let pendingOpenTimer: any = null
 let lastObservedStoreChannelId: string | null = null
 let lastSelectAt = 0
 let lastFluxChannelId: string | null = null
@@ -893,7 +894,7 @@ function VoiceVmOverlay() {
     { style: { width: 0, height: 0 } },
     React.createElement(
       Modal,
-      { visible: !!errorMsg, transparent: true, animationType: 'fade', onRequestClose: () => setErrorOpen('') },
+      { visible: !!errorMsg, transparent: true, animationType: 'none', onRequestClose: () => setErrorOpen('') },
       React.createElement(
         Pressable,
         {
@@ -935,7 +936,7 @@ function VoiceVmOverlay() {
     ),
     React.createElement(
       Modal,
-      { visible: chooserVisible, transparent: true, animationType: 'fade', onRequestClose: () => setChooserOpen(false) },
+      { visible: chooserVisible, transparent: true, animationType: 'none', onRequestClose: () => setChooserOpen(false) },
       React.createElement(
         Pressable,
         {
@@ -1032,7 +1033,7 @@ function VoiceVmOverlay() {
     ),
     React.createElement(
       Modal,
-      { visible: convertingState.visible, transparent: true, animationType: 'fade', onRequestClose: cancelConversion },
+      { visible: convertingState.visible, transparent: true, animationType: 'none', onRequestClose: cancelConversion },
       React.createElement(
         View,
         {
@@ -1150,7 +1151,7 @@ function VoiceVmOverlay() {
     ),
     React.createElement(
       Modal,
-      { visible: !!previewData, transparent: true, animationType: 'fade', onRequestClose: resetAll },
+      { visible: !!previewData, transparent: true, animationType: 'none', onRequestClose: resetAll },
       React.createElement(
         View,
         {
@@ -1308,10 +1309,15 @@ function VideoVoiceChatButton(props: { storage: any }) {
       accessibilityLabel: 'Send Video Voice Message',
       IconComponent: VideoIconComp || undefined,
       onPress: () => {
-        setTimeout(() => {
+        if (pendingOpenTimer) {
+          clearTimeout(pendingOpenTimer)
+          pendingOpenTimer = null
+        }
+        pendingOpenTimer = setTimeout(() => {
+          pendingOpenTimer = null
           if (isSending || hasOpenVideoModal()) return
           openChooser(getActiveChannelId())
-        }, 140)
+        }, 250)
       },
       style: {
         width: 34,
@@ -1749,6 +1755,7 @@ export default plugin({
     activeStorage = null
     runtimeSettingsOverride = {}
     isSending = false
+    if (pendingOpenTimer) { clearTimeout(pendingOpenTimer); pendingOpenTimer = null }
     selectedChannelStores = []
     mountedModalHosts.length = 0
     subscribedDispatchers.clear()
