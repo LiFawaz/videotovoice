@@ -1,4 +1,3 @@
-typescript
 import { callNativeMethod } from '@valenced/modules/native'
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -51,6 +50,7 @@ let convertingModalOpen = false
 let previewModalOpen = false
 let errorModalOpen = false
 let isSending = false
+let pendingOpenTimer: any = null
 let lastObservedStoreChannelId: string | null = null
 let lastSelectAt = 0
 let lastFluxChannelId: string | null = null
@@ -888,12 +888,16 @@ function VoiceVmOverlay() {
     currentPosMs > 0 || isPlaying ? Math.floor(currentPosMs / 1000) : (previewData?.durationSecs || 0),
   )
 
+  if (!errorMsg && !chooserVisible && !convertingState.visible && !previewData) {
+    return null
+  }
+
   return React.createElement(
     View,
     { style: { width: 0, height: 0 } },
-    React.createElement(
+    errorMsg ? React.createElement(
       Modal,
-      { visible: !!errorMsg, transparent: true, animationType: 'fade', onRequestClose: () => setErrorOpen('') },
+      { visible: true, transparent: true, animationType: 'none', onRequestClose: () => setErrorOpen('') },
       React.createElement(
         Pressable,
         {
@@ -932,10 +936,10 @@ function VoiceVmOverlay() {
           ),
         ),
       ),
-    ),
-    React.createElement(
+    ) : null,
+    chooserVisible ? React.createElement(
       Modal,
-      { visible: chooserVisible, transparent: true, animationType: 'fade', onRequestClose: () => setChooserOpen(false) },
+      { visible: true, transparent: true, animationType: 'none', onRequestClose: () => setChooserOpen(false) },
       React.createElement(
         Pressable,
         {
@@ -959,7 +963,7 @@ function VoiceVmOverlay() {
               padding: 16,
               backgroundColor: 'rgba(15, 17, 23, 0.95)',
               borderWidth: 1,
-              borderColor: 'rgba(255, 255, 255, 0.14)',
+              borderColor: 'rgba(255, 255, 255, 0.12)',
             },
           },
           React.createElement(
@@ -1029,10 +1033,10 @@ function VoiceVmOverlay() {
           ),
         ),
       ),
-    ),
-    React.createElement(
+    ) : null,
+    convertingState.visible ? React.createElement(
       Modal,
-      { visible: convertingState.visible, transparent: true, animationType: 'fade', onRequestClose: cancelConversion },
+      { visible: true, transparent: true, animationType: 'none', onRequestClose: cancelConversion },
       React.createElement(
         View,
         {
@@ -1147,10 +1151,10 @@ function VoiceVmOverlay() {
           ),
         ),
       ),
-    ),
-    React.createElement(
+    ) : null,
+    previewData ? React.createElement(
       Modal,
-      { visible: !!previewData, transparent: true, animationType: 'fade', onRequestClose: resetAll },
+      { visible: true, transparent: true, animationType: 'none', onRequestClose: resetAll },
       React.createElement(
         View,
         {
@@ -1276,7 +1280,7 @@ function VoiceVmOverlay() {
             )
           : null,
       ),
-    ),
+    ) : null,
   )
 }
 
@@ -1284,17 +1288,14 @@ function hasOpenVideoModal(): boolean {
   return chooserModalOpen || convertingModalOpen || previewModalOpen || errorModalOpen
 }
 
-function ChatBarButtonOnly(props: { storage: any }) {
+function VideoVoiceChatButton(props: { storage: any }) {
   const React = valenced.react.React
   const RN = valenced.react.ReactNative
   const Pressable = RN.Pressable || RN.TouchableOpacity
   const { Text } = RN
   const storage = props?.storage || activeStorage
-  const liveState = typeof storage?.use === 'function'
-    ? Object.assign({}, DefaultSettings, storage.use(), runtimeSettingsOverride)
-    : getSettings(storage)
 
-  if (liveState.showChatButton === false || !Pressable || !Text) return null
+  if (!getSettings(storage).showChatButton || !Pressable || !Text) return null
 
   const iconEl = VideoIconComp
     ? React.createElement(VideoIconComp, {
@@ -1307,12 +1308,19 @@ function ChatBarButtonOnly(props: { storage: any }) {
   return React.createElement(
     Pressable,
     {
-      key: 'lifawaz-videovm-btn',
       hitSlop: { top: 8, bottom: 8, left: 6, right: 6 },
       accessibilityLabel: 'Send Video Voice Message',
+      IconComponent: VideoIconComp || undefined,
       onPress: () => {
-        if (isSending || hasOpenVideoModal()) return
-        openChooser(getActiveChannelId())
+        if (pendingOpenTimer) {
+          clearTimeout(pendingOpenTimer)
+          pendingOpenTimer = null
+        }
+        pendingOpenTimer = setTimeout(() => {
+          pendingOpenTimer = null
+          if (isSending || hasOpenVideoModal()) return
+          openChooser(getActiveChannelId())
+        }, 380)
       },
       style: {
         width: 34,
@@ -1326,18 +1334,44 @@ function ChatBarButtonOnly(props: { storage: any }) {
     iconEl,
   )
 }
+;(VideoVoiceChatButton as any).displayName = 'SendVideoVoiceMessageButton'
 
-function wrapWithChatButton(tree: any, React: any, RN: any, storage: any) {
-  if (tree?.key === 'lifawaz-videovm-wrap') return tree
+function buildChatButtonElement(React: any, _RN: any, storage: any) {
+  if (!getSettings(storage).showChatButton) return null
+  return React.createElement(VideoVoiceChatButton, { key: 'lifawaz-videovm-btn', storage })
+}
+
+function hasButtonInChildren(children: any): boolean {
+  if (!children) return false
+  if (Array.isArray(children)) {
+    return children.some((c: any) => c?.key === 'lifawaz-videovm-btn' || hasButtonInChildren(c?.props?.children))
+  }
+  return children?.key === 'lifawaz-videovm-btn'
+}
+
+function wrapWithChatButton(tree: any, React: any, RN: any, storage: any, includeOverlayFallback: boolean) {
   try {
-    const { View } = RN
-    if (!View) return tree
+    const btn = buildChatButtonElement(React, RN, storage)
+    if (!btn && !includeOverlayFallback) return tree
 
+    if (tree && typeof tree === 'object' && tree.props && 'children' in tree.props) {
+      if (hasButtonInChildren(tree.props.children)) return tree
+      const existing = Array.isArray(tree.props.children)
+        ? tree.props.children
+        : (tree.props.children != null ? [tree.props.children] : [])
+      if (btn) {
+        return React.cloneElement(tree, undefined, btn, ...existing)
+      }
+      return tree
+    }
+
+    if (tree?.key === 'lifawaz-videovm-wrap') return tree
+    const { View } = RN
+    if (!View || !btn) return tree
     return React.createElement(
       View,
       { key: 'lifawaz-videovm-wrap', style: { flexDirection: 'row', alignItems: 'center' } },
-      React.createElement(VoiceVmOverlay, { key: 'lifawaz-videovm-overlay' }),
-      React.createElement(ChatBarButtonOnly, { key: 'lifawaz-videovm-btn-slot', storage }),
+      btn,
       tree || null,
     )
   } catch {}
@@ -1673,18 +1707,47 @@ export default plugin({
         (args: any[], _id: any, exports: any) => !!(exports?.type?.displayName === args[0]),
         (args: any[]) => `memo(${args[0]})`,
       )
+      const withCompName = createFilterGenerator(
+        (args: any[], _id: any, exports: any) =>
+          exports?.type?.displayName === args[0] ||
+          exports?.default?.displayName === args[0] ||
+          exports?.default?.name === args[0] ||
+          exports?.displayName === args[0],
+        (args: any[]) => `comp(${args[0]})`,
+      )
+      let overlayHooked = false
+      const attachOverlay = (mod: any) => {
+        if (!mod || overlayHooked) return
+        const targetKey = typeof mod?.type === 'function' ? 'type' : (typeof mod?.default === 'function' ? 'default' : null)
+        if (!targetKey) return
+        overlayHooked = true
+        cleanup(after(mod, targetKey, (tree: any) => {
+          if (!tree) return tree
+          return React.createElement(
+            React.Fragment,
+            null,
+            tree,
+            React.createElement(VoiceVmOverlay, { key: 'lifawaz-videovm-overlay' }),
+          )
+        }))
+      }
+      cleanup(getModules(withCompName('StandaloneChannelScreen'), attachOverlay, { max: 1 }))
+      cleanup(getModules(withCompName('ChatView'), attachOverlay, { max: 1 }))
+      cleanup(getModules(withCompName('Chat'), attachOverlay, { max: 1 }))
+      cleanup(getModules(withCompName('Messages'), attachOverlay, { max: 1 }))
+
       cleanup(getModules(withMemo('ChatInputRightActions'), (mod: any) => {
         if (!mod?.type) return
         rightActionsHooked = true
         cleanup(after(mod, 'type', (tree: any) => {
-          return wrapWithChatButton(tree, React, RN, jsonStorage)
+          return wrapWithChatButton(tree, React, RN, jsonStorage, false)
         }))
       }, { max: 1 }))
       cleanup(getModules(withMemo('ChatInputSendButton'), (mod: any) => {
         if (!mod?.type) return
         cleanup(after(mod, 'type', (tree: any) => {
           if (rightActionsHooked) return tree
-          return wrapWithChatButton(tree, React, RN, jsonStorage)
+          return wrapWithChatButton(tree, React, RN, jsonStorage, false)
         }))
       }, { max: 1 }))
     }
@@ -1705,6 +1768,7 @@ export default plugin({
     activeStorage = null
     runtimeSettingsOverride = {}
     isSending = false
+    if (pendingOpenTimer) { clearTimeout(pendingOpenTimer); pendingOpenTimer = null }
     selectedChannelStores = []
     mountedModalHosts.length = 0
     subscribedDispatchers.clear()
