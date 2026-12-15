@@ -1707,11 +1707,21 @@ export default plugin({
         (args: any[], _id: any, exports: any) => !!(exports?.type?.displayName === args[0]),
         (args: any[]) => `memo(${args[0]})`,
       )
+      const withCompName = createFilterGenerator(
+        (args: any[], _id: any, exports: any) =>
+          exports?.type?.displayName === args[0] ||
+          exports?.default?.displayName === args[0] ||
+          exports?.default?.name === args[0] ||
+          exports?.displayName === args[0],
+        (args: any[]) => `comp(${args[0]})`,
+      )
       let overlayHooked = false
       const attachOverlay = (mod: any) => {
-        if (!mod?.type || overlayHooked) return
+        if (!mod || overlayHooked) return
+        const targetKey = typeof mod?.type === 'function' ? 'type' : (typeof mod?.default === 'function' ? 'default' : null)
+        if (!targetKey) return
         overlayHooked = true
-        cleanup(after(mod, 'type', (tree: any) => {
+        cleanup(after(mod, targetKey, (tree: any) => {
           if (!tree) return tree
           return React.createElement(
             React.Fragment,
@@ -1721,10 +1731,10 @@ export default plugin({
           )
         }))
       }
-      cleanup(getModules(withMemo('ChatView'), attachOverlay, { max: 1 }))
-      cleanup(getModules(withMemo('Chat'), attachOverlay, { max: 1 }))
-      cleanup(getModules(withMemo('Messages'), attachOverlay, { max: 1 }))
-      cleanup(getModules(withMemo('ChatInput'), attachOverlay, { max: 1 }))
+      cleanup(getModules(withCompName('StandaloneChannelScreen'), attachOverlay, { max: 1 }))
+      cleanup(getModules(withCompName('ChatView'), attachOverlay, { max: 1 }))
+      cleanup(getModules(withCompName('Chat'), attachOverlay, { max: 1 }))
+      cleanup(getModules(withCompName('Messages'), attachOverlay, { max: 1 }))
 
       cleanup(getModules(withMemo('ChatInputRightActions'), (mod: any) => {
         if (!mod?.type) return
