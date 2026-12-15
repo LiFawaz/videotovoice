@@ -5,7 +5,7 @@
   "description": "Convert any video or audio file into a Discord voice message with a pre-send preview.",
   "author": "Li Fawaz",
   "icon": "MicrophoneIcon",
-  "version": "2.2.38",
+  "version": "2.2.46",
   "dependencies": {
     "valenced.api": {
       "version": ">=1 <2"
