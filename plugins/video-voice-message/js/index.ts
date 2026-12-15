@@ -1284,11 +1284,14 @@ function hasOpenVideoModal(): boolean {
   return chooserModalOpen || convertingModalOpen || previewModalOpen || errorModalOpen
 }
 
-function buildChatButtonElement(React: any, RN: any, storage: any) {
-  if (!getSettings(storage).showChatButton) return null
+function VideoVoiceChatButton(props: { storage: any }) {
+  const React = valenced.react.React
+  const RN = valenced.react.ReactNative
   const Pressable = RN.Pressable || RN.TouchableOpacity
   const { Text } = RN
-  if (!Pressable || !Text) return null
+  const storage = props?.storage || activeStorage
+
+  if (!getSettings(storage).showChatButton || !Pressable || !Text) return null
 
   const iconEl = VideoIconComp
     ? React.createElement(VideoIconComp, {
@@ -1301,9 +1304,9 @@ function buildChatButtonElement(React: any, RN: any, storage: any) {
   return React.createElement(
     Pressable,
     {
-      key: 'lifawaz-videovm-btn',
       hitSlop: { top: 8, bottom: 8, left: 6, right: 6 },
       accessibilityLabel: 'Send Video Voice Message',
+      IconComponent: VideoIconComp || undefined,
       onPress: () => {
         if (isSending || hasOpenVideoModal()) return
         openChooser(getActiveChannelId())
@@ -1319,6 +1322,12 @@ function buildChatButtonElement(React: any, RN: any, storage: any) {
     },
     iconEl,
   )
+}
+;(VideoVoiceChatButton as any).displayName = 'SendVideoVoiceMessageButton'
+
+function buildChatButtonElement(React: any, _RN: any, storage: any) {
+  if (!getSettings(storage).showChatButton) return null
+  return React.createElement(VideoVoiceChatButton, { key: 'lifawaz-videovm-btn', storage })
 }
 
 function hasButtonInChildren(children: any): boolean {
