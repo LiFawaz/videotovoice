@@ -1,4 +1,3 @@
-typescript
 import { callNativeMethod } from '@valenced/modules/native'
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -889,12 +888,16 @@ function VoiceVmOverlay() {
     currentPosMs > 0 || isPlaying ? Math.floor(currentPosMs / 1000) : (previewData?.durationSecs || 0),
   )
 
+  if (!errorMsg && !chooserVisible && !convertingState.visible && !previewData) {
+    return null
+  }
+
   return React.createElement(
     View,
     { style: { width: 0, height: 0 } },
-    React.createElement(
+    errorMsg ? React.createElement(
       Modal,
-      { visible: !!errorMsg, transparent: true, animationType: 'none', onRequestClose: () => setErrorOpen('') },
+      { visible: true, transparent: true, animationType: 'none', onRequestClose: () => setErrorOpen('') },
       React.createElement(
         Pressable,
         {
@@ -933,10 +936,10 @@ function VoiceVmOverlay() {
           ),
         ),
       ),
-    ),
-    React.createElement(
+    ) : null,
+    chooserVisible ? React.createElement(
       Modal,
-      { visible: chooserVisible, transparent: true, animationType: 'none', onRequestClose: () => setChooserOpen(false) },
+      { visible: true, transparent: true, animationType: 'none', onRequestClose: () => setChooserOpen(false) },
       React.createElement(
         Pressable,
         {
@@ -960,7 +963,7 @@ function VoiceVmOverlay() {
               padding: 16,
               backgroundColor: 'rgba(15, 17, 23, 0.95)',
               borderWidth: 1,
-              borderColor: 'rgba(255, 255, 255, 0.14)',
+              borderColor: 'rgba(255, 255, 255, 0.12)',
             },
           },
           React.createElement(
@@ -1030,10 +1033,10 @@ function VoiceVmOverlay() {
           ),
         ),
       ),
-    ),
-    React.createElement(
+    ) : null,
+    convertingState.visible ? React.createElement(
       Modal,
-      { visible: convertingState.visible, transparent: true, animationType: 'none', onRequestClose: cancelConversion },
+      { visible: true, transparent: true, animationType: 'none', onRequestClose: cancelConversion },
       React.createElement(
         View,
         {
@@ -1148,10 +1151,10 @@ function VoiceVmOverlay() {
           ),
         ),
       ),
-    ),
-    React.createElement(
+    ) : null,
+    previewData ? React.createElement(
       Modal,
-      { visible: !!previewData, transparent: true, animationType: 'none', onRequestClose: resetAll },
+      { visible: true, transparent: true, animationType: 'none', onRequestClose: resetAll },
       React.createElement(
         View,
         {
@@ -1277,7 +1280,7 @@ function VoiceVmOverlay() {
             )
           : null,
       ),
-    ),
+    ) : null,
   )
 }
 
@@ -1317,7 +1320,7 @@ function VideoVoiceChatButton(props: { storage: any }) {
           pendingOpenTimer = null
           if (isSending || hasOpenVideoModal()) return
           openChooser(getActiveChannelId())
-        }, 250)
+        }, 380)
       },
       style: {
         width: 34,
