@@ -1308,8 +1308,10 @@ function VideoVoiceChatButton(props: { storage: any }) {
       accessibilityLabel: 'Send Video Voice Message',
       IconComponent: VideoIconComp || undefined,
       onPress: () => {
-        if (isSending || hasOpenVideoModal()) return
-        openChooser(getActiveChannelId())
+        setTimeout(() => {
+          if (isSending || hasOpenVideoModal()) return
+          openChooser(getActiveChannelId())
+        }, 140)
       },
       style: {
         width: 34,
