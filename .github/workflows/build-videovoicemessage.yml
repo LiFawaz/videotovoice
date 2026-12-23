@@ -3,15 +3,16 @@ name: Build Video Voice Message Plugin
 on:
   workflow_dispatch:
   push:
-    branches: [ main ]
+    branches: [ main, dev ]
     paths:
       - 'plugins/video-voice-message/**'
+      - '.github/workflows/build-videovoicemessage.yml'
 
 jobs:
   build:
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
       packages: read
     steps:
       - uses: actions/checkout@v4
@@ -29,3 +30,11 @@ jobs:
         with:
           name: com.lifawaz.videovoicemessage
           path: build/dist/com.lifawaz.videovoicemessage@*.zip
+      - name: Publish dev-latest prerelease
+        if: github.ref == 'refs/heads/dev'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: dev-latest
+          name: Dev Latest Build
+          prerelease: true
+          files: build/dist/com.lifawaz.videovoicemessage@*.zip
