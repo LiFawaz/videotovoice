@@ -1,5 +1,5 @@
 {
-	"name": "My Plugin Repository",
-	"description": "Example plugin repository from the Valenced plugin template.",
-	"channels": {}
+  "name": "Li Fawaz — Video to Voice",
+  "description": "Valenced plugin to convert any video or audio file into a Discord voice message with a real waveform and preview.",
+  "channels": {}
 }

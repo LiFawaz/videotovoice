@@ -30,6 +30,9 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
+import kotlin.math.pow
+import kotlin.math.log10
 
 private val playerLock = Any()
 private var previewPlayer: MediaPlayer? = null
@@ -488,8 +491,7 @@ private fun convertMediaToOggOpus(
         var encoderDone = false
         var totalSamplesOut = 0L
 
-        val waveformBuckets = DoubleArray(64)
-        val waveformCounts = IntArray(64)
+        val frameRmsList = ArrayList<Double>(256)
         val estDurationUs = if (inputFormat.containsKey(MediaFormat.KEY_DURATION)) {
             max(1_000_000L, inputFormat.getLong(MediaFormat.KEY_DURATION))
         } else 60_000_000L
@@ -576,22 +578,18 @@ private fun convertMediaToOggOpus(
                             val ratio = decInfo.presentationTimeUs.toDouble() / estDurationUs.toDouble()
                             val pct = min(99, max(1, (ratio * 100.0).toInt()))
                             onProgress(pct)
-                            val bucket = min(63, max(0, (ratio * 64.0).toInt()))
-                            val step = max(1, outFrames / 48)
-                            var sumAbs = 0L
-                            var sampled = 0
+
+                            var sumSq = 0.0
                             var s = 0
                             while (s < outFrames) {
                                 val bi = s * 2
-                                val sample = ((feedBuf[bi + 1].toInt() shl 8) or (feedBuf[bi].toInt() and 0xFF)).toShort().toInt()
-                                sumAbs += abs(sample)
-                                sampled++
-                                s += step
+                                val sample = ((feedBuf[bi + 1].toInt() shl 8) or (feedBuf[bi].toInt() and 0xFF)).toShort().toDouble()
+                                val normSample = sample / 32768.0
+                                sumSq += normSample * normSample
+                                s++
                             }
-                            if (sampled > 0) {
-                                waveformBuckets[bucket] += (sumAbs.toDouble() / sampled.toDouble())
-                                waveformCounts[bucket]++
-                            }
+                            val rms = sqrt(sumSq / outFrames.toDouble())
+                            frameRmsList.add(rms)
                         }
 
                         var offset = 0
@@ -655,12 +653,44 @@ private fun convertMediaToOggOpus(
         }
 
         val durSecs = max(1.0, min(1200.0, ((totalSamplesOut.toDouble() / targetSampleRate.toDouble()) * 100.0).roundToInt() / 100.0))
-        val wfBytes = ByteArray(64)
-        for (i in 0 until 64) {
-            val avg = if (waveformCounts[i] > 0) waveformBuckets[i] / waveformCounts[i] else 2000.0
-            val norm = ((avg / 12000.0) * 235.0).toInt() + 20
-            wfBytes[i] = min(255, max(20, norm)).toByte()
+        val bucketCount = min(256, max(16, (durSecs * 10.0).roundToInt()))
+        val wfBytes = ByteArray(bucketCount)
+
+        if (frameRmsList.isNotEmpty()) {
+            val floorDb = -55.0
+            val bucketDb = DoubleArray(bucketCount)
+            val n = frameRmsList.size
+
+            for (i in 0 until bucketCount) {
+                val start = ((i.toLong() * n) / bucketCount).toInt()
+                val end = max(start + 1, (((i + 1).toLong() * n) / bucketCount).toInt()).coerceAtMost(n)
+                var sum = 0.0
+                var count = 0
+                for (j in start until end) {
+                    sum += frameRmsList[j]
+                    count++
+                }
+                val avgRms = if (count > 0) sum / count else 0.0
+                bucketDb[i] = if (avgRms > 1e-7) max(floorDb, 20.0 * log10(avgRms)) else floorDb
+            }
+
+            // Use 5th–95th percentile so loud mastered MP3s and quiet clips both show clear dynamic waves
+            val sorted = bucketDb.sortedArray()
+            val minDb = sorted[((bucketCount - 1) * 0.05).toInt()]
+            val maxDb = sorted[((bucketCount - 1) * 0.95).toInt()]
+            val span = maxDb - minDb
+
+            for (i in 0 until bucketCount) {
+                val norm = if (maxDb > floorDb + 3.0 && span > 1.5) {
+                    val t = ((bucketDb[i] - minDb) / span).coerceIn(0.0, 1.0)
+                    0.08 + 0.92 * t.pow(1.25)
+                } else {
+                    ((bucketDb[i] - floorDb) / (0.0 - floorDb)).coerceIn(0.0, 1.0)
+                }
+                wfBytes[i] = min(255, max(18, (norm * 255.0).roundToInt())).toByte()
+            }
         }
+
         val wfB64 = Base64.encodeToString(wfBytes, Base64.NO_WRAP)
 
         return ConvertResult(durSecs, wfB64)
